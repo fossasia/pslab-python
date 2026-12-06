@@ -12,6 +12,12 @@ class ADCBufferMixin:
     def _mark_buffer_write(self):
         self._device._adc_buffer_generation = self._get_buffer_generation() + 1
 
+    def _has_unread_scope_capture(self) -> bool:
+        return (
+            getattr(self._device, "_adc_scope_generation", None)
+            == self._get_buffer_generation()
+        )
+
     def fetch_buffer(self, samples: int, starting_position: int = 0):
         """Fetch a section of the ADC buffer.
 

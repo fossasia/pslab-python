@@ -38,6 +38,7 @@ class Oscilloscope(ADCBufferMixin):
         self._trigger_voltage = None
         self._trigger_enabled = False
         self._trigger_channel = "CH1"
+        self._capture_generation = None
         self._set_gain("CH1", 1)
         self._set_gain("CH2", 1)
 
@@ -187,6 +188,8 @@ class Oscilloscope(ADCBufferMixin):
 
     def _capture(self, channels: int, samples: int, timegap: float):
         self._mark_buffer_write()
+        self._capture_generation = self._get_buffer_generation()
+        self._device._adc_scope_generation = self._capture_generation
         self._invalidate_buffer()
         chosa = self._channels[self._channel_one_map].chosa
         self._channels[self._channel_one_map].resolution = 10
@@ -247,6 +250,12 @@ class Oscilloscope(ADCBufferMixin):
         list of numpy.ndarray
             List of numpy arrays holding sampled voltages.
         """
+        generation = self._capture_generation
+        complete = (
+            generation == self._get_buffer_generation()
+            and self._has_unread_scope_capture()
+            and self.progress()[0]
+        )
         channels = [c for c in self._channels.values() if c.samples_in_buffer]
         data = [None] * len(channels)
 
@@ -254,6 +263,9 @@ class Oscilloscope(ADCBufferMixin):
             samples = channel.samples_in_buffer
             data[i] = self.fetch_buffer(samples, channel.buffer_idx)
             data[i] = channel.scale(np.array(data[i]))
+
+        if complete and generation == self._get_buffer_generation():
+            self._device._adc_scope_generation = None
 
         return data
 

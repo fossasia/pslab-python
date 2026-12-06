@@ -747,8 +747,8 @@ class LogicAnalyzer(ADCBufferMixin):
         """Count pulses on a digital input.
 
         The number of pulses is calculated from the period of the signal, which
-        is measured by capturing logic events. This method cannot be used at the
-        same time as the oscilloscope. The signal must be slow enough for the
+        is measured by capturing logic events. Finish oscilloscope captures and
+        fetch their samples before counting. The signal must be slow enough for the
         capture to resolve the time between two events, and fast enough for two
         events to be captured within the timeout. Captures lasting a full
         32-bit counter cycle (about 67 seconds) return 0 because the number of
@@ -778,13 +778,20 @@ class LogicAnalyzer(ADCBufferMixin):
 
         Raises
         ------
-        ValueError if the interval is negative.
+        ValueError
+            If the interval is negative.
+        RuntimeError
+            If an oscilloscope capture on this connection is still unread.
         """
         if isinstance(timeout, bool):
             # The original API used the third argument as the blocking flag.
             block, timeout = timeout, 1
         if interval < 0:
             raise ValueError("Interval cannot be negative.")
+        if self._has_unread_scope_capture():
+            raise RuntimeError(
+                "Finish and fetch the oscilloscope capture before counting pulses."
+            )
 
         self._pulse_count_capture = None
         started = time.monotonic()

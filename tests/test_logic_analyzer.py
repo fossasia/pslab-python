@@ -315,6 +315,45 @@ def test_count_pulses_from_the_measured_period(mocker):
     assert la.count_pulses("LA2", 0.2) == FREQUENCY * 0.2
 
 
+@pytest.mark.parametrize("block", [False, True])
+def test_count_pulses_preserves_an_unread_scope_capture(mocker, block):
+    device = FakeDevice()
+    scope = Oscilloscope(device)
+    scope.capture(1, 4, 1, block=False)
+    analyzer = LogicAnalyzer(device)
+    pulse_capture = mocker.patch.object(
+        analyzer, "capture", return_value=[np.array([0, 160])]
+    )
+    progress = mocker.patch.object(scope, "progress", return_value=(False, 2))
+
+    with pytest.raises(RuntimeError, match="oscilloscope"):
+        analyzer.count_pulses("LA2", 0.2, block=block)
+    scope.fetch_data()
+    with pytest.raises(RuntimeError, match="oscilloscope"):
+        analyzer.count_pulses("LA2", 0.2, block=block)
+
+    progress.return_value = (True, 4)
+    assert scope.progress()[0]
+    with pytest.raises(RuntimeError, match="oscilloscope"):
+        analyzer.count_pulses("LA2", 0.2, block=block)
+    pulse_capture.assert_not_called()
+
+    assert len(scope.fetch_data()[0]) == 4
+    result = analyzer.count_pulses("LA2", 0.2, block=block)
+    assert result == (FREQUENCY * 0.2 if block else None)
+    pulse_capture.assert_called_once()
+
+
+def test_count_pulses_can_reuse_a_buffer_the_caller_explicitly_cleared(mocker):
+    device = FakeDevice()
+    Oscilloscope(device).capture(1, 4, 1, block=False)
+    analyzer = LogicAnalyzer(device)
+    analyzer.clear_buffer(4)
+    mocker.patch.object(analyzer, "capture", return_value=[np.array([0, 160])])
+
+    assert analyzer.count_pulses("LA2", 0.2) == FREQUENCY * 0.2
+
+
 @pytest.mark.parametrize("timestamps", [np.array([]), np.array([500, 500])])
 def test_count_pulses_without_a_measurable_period(mocker, timestamps):
     la = LogicAnalyzer(FakeDevice())
