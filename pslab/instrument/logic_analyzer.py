@@ -486,24 +486,40 @@ class LogicAnalyzer(ADCBufferMixin):
         return timestamps
 
     def _fetch_long(self, channel: DigitalInput) -> np.ndarray:
+        max_events = CP.MAX_SAMPLES // 4
+        buffer = channel.buffer_idx // (2 * max_events)
+        dma_offsets, _, _ = self._get_capture_status()
+        word_offsets = dma_offsets[2 * buffer : 2 * buffer + 2]
+
         self._device.send_byte(CP.TIMING)
         self._device.send_byte(CP.FETCH_LONG_DMA_DATA)
-        self._device.send_int(CP.MAX_SAMPLES // 4)
-        self._device.send_byte(channel.buffer_idx // 5000)
+        self._device.send_int(max_events)
+        self._device.send_byte(buffer)
         raw = self._device.read(CP.MAX_SAMPLES)
         self._device.get_ack()
 
         raw_timestamps = [
-            CP.Integer.unpack(raw[a * 4 : a * 4 + 4])[0]
-            for a in range(CP.MAX_SAMPLES // 4)
+            CP.Integer.unpack(raw[a * 4 : a * 4 + 4])[0] for a in range(max_events)
         ]
         raw_timestamps = np.array(raw_timestamps)
-        raw_timestamps = np.trim_zeros(raw_timestamps, "b")
-        pretrim = len(raw_timestamps)
-        raw_timestamps = np.trim_zeros(raw_timestamps, "f")
-        self._trimmed = pretrim - len(raw_timestamps)
 
-        return raw_timestamps
+        # Firmware reports the last DMA transfer address for each 16-bit half
+        # (Microchip DS70348C, section 22.2).
+        # Keep the prefix both halves had completed before the read.
+        # A start address alone is ambiguous, so keep trimming in that case.
+        word_size = CP.ShortInt.size
+        if all(
+            0 < offset < max_events * word_size and offset % word_size == 0
+            for offset in word_offsets
+        ):
+            recorded = min(word_offsets) // word_size + 1
+            self._trimmed = 0
+            return raw_timestamps[:recorded]
+
+        unpadded = np.trim_zeros(raw_timestamps, "b")
+        trimmed = np.trim_zeros(unpadded, "f")
+        self._trimmed = len(unpadded) - len(trimmed)
+        return trimmed
 
     def _fetch_int(self, channel: DigitalInput) -> np.ndarray:
         raw_timestamps = self.fetch_buffer(CP.MAX_SAMPLES // 4, channel.buffer_idx)
@@ -626,26 +642,33 @@ class LogicAnalyzer(ADCBufferMixin):
 
         return xy
 
-    def _get_initial_states_and_progress(self) -> Tuple[int, int, int]:
+    def _get_capture_status(self) -> Tuple[List[int], int, int]:
         self._device.send_byte(CP.TIMING)
         self._device.send_byte(CP.GET_INITIAL_DIGITAL_STATES)
         initial = self._device.get_int()
-        progress = [0, 0, 0, 0]
-        progress[0] = (self._device.get_int() - initial) // 2
-        progress[1] = (self._device.get_int() - initial) // 2 - CP.MAX_SAMPLES // 4
-        progress[2] = (self._device.get_int() - initial) // 2 - 2 * CP.MAX_SAMPLES // 4
-        progress[3] = (self._device.get_int() - initial) // 2 - 3 * CP.MAX_SAMPLES // 4
+        dma_offsets = [
+            self._device.get_int() - initial - i * (CP.MAX_SAMPLES // 2)
+            for i in range(4)
+        ]
         states_immediately_before_start = self._device.get_byte()
         states_immediately_after_start = self._device.get_byte()
         self._device.get_ack()
+        return (
+            dma_offsets,
+            states_immediately_before_start,
+            states_immediately_after_start,
+        )
 
+    def _get_initial_states_and_progress(self) -> Tuple[List[int], int, int]:
+        dma_offsets, before, after = self._get_capture_status()
+        progress = [offset // CP.ShortInt.size for offset in dma_offsets]
         for e, i in enumerate(progress):
             if i == 0:
                 progress[e] = CP.MAX_SAMPLES // 4
             elif i < 0:
                 progress[e] = 0
 
-        return progress, states_immediately_before_start, states_immediately_after_start
+        return progress, before, after
 
     def configure_trigger(self, trigger_channel: str, trigger_mode: str):
         """Set up trigger channel and trigger condition.

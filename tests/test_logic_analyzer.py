@@ -10,6 +10,7 @@ connect:
 """
 
 import time
+from itertools import cycle
 
 import numpy as np
 import pytest
@@ -472,6 +473,77 @@ def test_count_pulses_across_a_counter_rollover(mocker):
     wrap = 2**32 / CP.CLOCK_RATE * 1e6
     mocker.patch.object(la, "capture", return_value=[np.array([wrap - 80, 80])])
     assert la.count_pulses("LA2", 0.2) == FREQUENCY * 0.2
+
+
+@pytest.mark.parametrize("block", [False, True])
+@pytest.mark.parametrize(
+    "ticks, last_word_offsets, expected",
+    [
+        ((0, 10240), (2, 2), 20000),
+        ((2**32 - 10240, 0), (2, 2), 20000),
+        ((2**32 - 10240, 0), (0, 0), 0),
+        ((2**32 - 10240, 0), (2, 0), 0),
+    ],
+)
+def test_count_pulses_distinguishes_recorded_zeros_from_padding(
+    mocker, block, ticks, last_word_offsets, expected
+):
+    device = FakeDevice()
+    la = LogicAnalyzer(device)
+    base = 0x1000
+    low, high = last_word_offsets
+    mocker.patch.object(
+        device,
+        "get_int",
+        side_effect=cycle((base, base + low, base + CP.MAX_SAMPLES // 2 + high, 0, 0)),
+    )
+    raw = b"".join(CP.Integer.pack(t) for t in ticks).ljust(CP.MAX_SAMPLES, b"\0")
+    mocker.patch.object(device, "read", create=True, return_value=raw)
+    clock = mocker.patch(
+        "pslab.instrument.logic_analyzer.time.monotonic", return_value=10
+    )
+
+    result = la.count_pulses("LA2", interval=0.2, timeout=0, block=block)
+    if not block:
+        clock.return_value = 10.2
+        result = la.fetch_pulse_count()
+
+    assert result == expected
+
+
+def test_fetch_data_uses_both_dma_offsets_for_the_second_long_buffer(mocker):
+    device = FakeDevice()
+    la = LogicAnalyzer(device)
+    base = 0x1000
+    word_buffer_size = CP.MAX_SAMPLES // 2
+    mocker.patch.object(
+        device,
+        "get_int",
+        side_effect=cycle(
+            (
+                base,
+                base + 2,
+                base + word_buffer_size + 2,
+                base + 2 * word_buffer_size + 4,
+                base + 3 * word_buffer_size + 2,
+            )
+        ),
+    )
+
+    def read(size):
+        buffer = device.commands[-1]
+        # The second buffer contains the low word of a third event while the
+        # high-word DMA channel has written only two complete events.
+        ticks = ((100, 200), (2**32 - 10240, 0, 60))[buffer]
+        return b"".join(CP.Integer.pack(t) for t in ticks).ljust(size, b"\0")
+
+    mocker.patch.object(device, "read", create=True, side_effect=read)
+    la.capture(2, events=2, block=False)
+
+    first, second = la.fetch_data()
+
+    np.testing.assert_array_equal(first, np.array([100, 200]) / 64)
+    np.testing.assert_array_equal(second, np.array([2**32 - 10238, 2]) / 64)
 
 
 @pytest.mark.parametrize("writer", ["same_analyzer", "other_analyzer", "scope"])
