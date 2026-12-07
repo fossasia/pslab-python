@@ -70,14 +70,28 @@ class ConnectionHandler(ABC):
         """
         ...
 
+    def _read_exact(self, length: int) -> bytes:
+        """Read ``length`` bytes or raise ``TimeoutError`` on a short read."""
+        data = self.read(length)
+        if len(data) != length:
+            raise TimeoutError(
+                f"Expected {length} bytes from device, received {len(data)}."
+            )
+        return data
+
     def get_byte(self) -> int:
-        """Read a single one-byte of integer value.
+        """Read a single one-byte integer value.
 
         Returns
         -------
         int
+
+        Raises
+        ------
+        TimeoutError
+            If fewer than 1 byte is received before timeout.
         """
-        return int.from_bytes(self.read(1), byteorder="little")
+        return int.from_bytes(self._read_exact(1), byteorder="little")
 
     def get_int(self) -> int:
         """Read a single two-byte integer value.
@@ -85,8 +99,13 @@ class ConnectionHandler(ABC):
         Returns
         -------
         int
+
+        Raises
+        ------
+        TimeoutError
+            If fewer than 2 bytes are received before timeout.
         """
-        return int.from_bytes(self.read(2), byteorder="little")
+        return int.from_bytes(self._read_exact(2), byteorder="little")
 
     def get_long(self) -> int:
         """Read a single four-byte integer value.
@@ -94,8 +113,13 @@ class ConnectionHandler(ABC):
         Returns
         -------
         int
+
+        Raises
+        ------
+        TimeoutError
+            If fewer than 4 bytes are received before timeout.
         """
-        return int.from_bytes(self.read(4), byteorder="little")
+        return int.from_bytes(self._read_exact(4), byteorder="little")
 
     def send_byte(self, data: int | bytes) -> None:
         """Write a single one-byte integer value.
