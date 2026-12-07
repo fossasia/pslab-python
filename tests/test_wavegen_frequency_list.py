@@ -1,5 +1,6 @@
 """Unit tests for WaveformGenerator.generate() requested-frequency preservation."""
 
+from typing import Tuple
 from unittest.mock import Mock
 
 import pytest
@@ -8,7 +9,7 @@ from pslab.connection import ConnectionHandler
 from pslab.instrument.waveform_generator import WaveformGenerator
 
 
-def make_wavegen() -> tuple[WaveformGenerator, Mock]:
+def make_wavegen() -> Tuple[WaveformGenerator, Mock]:
     """Create a WaveformGenerator backed by a mocked ConnectionHandler."""
     device = Mock(spec=ConnectionHandler)
     return WaveformGenerator(device), device
