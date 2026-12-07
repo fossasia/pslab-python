@@ -156,12 +156,13 @@ class WaveformGenerator:
         if isinstance(channels, int):
             channels = ["SI1", "SI2"][:channels]
 
-        channels, frequency = _listify(channels, 2, frequency)
+        channels, requested_frequencies = _listify(channels, 2, frequency)
         table_size = len(channels) * [None]
         timegap = len(channels) * [None]
         prescaler = len(channels) * [None]
+        actual_frequencies = len(channels) * [None]
 
-        for i, (chan, freq) in enumerate(zip(channels, frequency)):
+        for i, freq in enumerate(requested_frequencies):
             if freq < self._LOW_FREQUENCY_WARNING:
                 w = (
                     f"Frequencies under {self._LOW_FREQUENCY_WARNING} Hz have"
@@ -179,15 +180,19 @@ class WaveformGenerator:
 
             table_size[i] = self._get_table_size(freq)
             timegap[i], prescaler[i] = _get_wavelength(freq, table_size[i])
-            frequency[i] = CP.CLOCK_RATE / timegap[i] / prescaler[i] / table_size[i]
-            self._channels[chan].frequency = frequency[i]
+            actual_frequencies[i] = (
+                CP.CLOCK_RATE / timegap[i] / prescaler[i] / table_size[i]
+            )
+
+        for chan, actual_freq in zip(channels, actual_frequencies):
+            self._channels[chan].frequency = actual_freq
 
         if len(channels) == 1:
             self._output_one(channels, table_size, prescaler, timegap)
         else:
             self._output_two(table_size, phase, prescaler, timegap)
 
-        return frequency
+        return actual_frequencies
 
     def _output_one(self, channel: str, table_size: int, prescaler: int, timegap: int):
         self._device.send_byte(CP.WAVEGEN)
