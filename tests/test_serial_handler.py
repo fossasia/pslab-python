@@ -114,7 +114,7 @@ def test_receive(mock_serial, mock_handler):
 
 def test_receive_failure(mock_serial, mock_handler):
     mock_serial().read.return_value = b""
-    with pytest.raises(SerialException):
+    with pytest.raises(TimeoutError):
         mock_handler.get_byte()
 
 
