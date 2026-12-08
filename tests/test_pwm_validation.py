@@ -1,5 +1,6 @@
 """Hardware-independent unit tests for PWMGenerator configuration validation."""
 
+from typing import Tuple
 from unittest.mock import Mock
 
 import pytest
@@ -8,7 +9,7 @@ from pslab.connection import ConnectionHandler
 from pslab.instrument.waveform_generator import PWMGenerator
 
 
-def make_pwm() -> tuple[PWMGenerator, Mock]:
+def make_pwm() -> Tuple[PWMGenerator, Mock]:
     """Create a PWMGenerator backed by a mocked ConnectionHandler."""
     device = Mock(spec=ConnectionHandler)
     return PWMGenerator(device), device
