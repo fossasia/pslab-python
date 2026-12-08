@@ -410,11 +410,15 @@ class PWMGenerator:
                 f"Frequency must be at least {self._LOW_FREQUENCY_LIMIT} Hz."
             )
         else:
-            self._frequency = frequency
             channels, duty_cycles = _listify(channels, 4, duty_cycles)
 
-            if not isinstance(phases, list):
+            if isinstance(phases, list):
+                if len(phases) != len(channels):
+                    raise ValueError("Dimension mismatch.")
+            else:
                 phases = [i * phases for i in range(len(channels))]
+
+            self._frequency = frequency
 
             for channel, duty_cycle, phase in zip(channels, duty_cycles, phases):
                 self._channels[channel].duty_cycle = duty_cycle
