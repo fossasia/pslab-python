@@ -12,6 +12,8 @@ Before running the tests, connect:
 
 import csv
 import json
+import subprocess
+import sys
 
 import numpy as np
 import pytest
@@ -100,6 +102,20 @@ def test_collect_csv_stdout(collect, capsys):
     output = list(csv.reader(capsys.readouterr().out.splitlines()))
     assert len(output[0]) == 1 + SCOPE_CHANNELS
     assert len(output) == 1 + SAMPLES
+
+
+def test_collect_csv_redirected_stdout():
+    script = """
+from pslab import cli
+
+cli.SerialHandler = lambda **kwargs: None
+cli.INSTRUMENTS["logic_analyzer"] = lambda *args: (["LA1"], [[42]])
+cli.cmdline(["collect", "logic_analyzer"])
+"""
+    result = subprocess.run(
+        [sys.executable, "-c", script], capture_output=True, check=True, timeout=30
+    )
+    assert result.stdout == b"LA1\r\n42\r\n"
 
 
 def test_collect_csv_file(collect, tmp_path):

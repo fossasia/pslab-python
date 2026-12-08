@@ -147,12 +147,14 @@ def collect(handler: SerialHandler, args: argparse.Namespace):
     output = instrument(handler, args.channels, args.duration)
 
     if args.file_path is not None:
-        file = open(args.file_path, "w")
+        file = open(args.file_path, "w", newline="")
     else:
         file = sys.stdout
 
     if not args.json:
-        csv_file = csv.writer(file)
+        # Let Windows stdout add the carriage return.
+        line_ending = "\n" if args.file_path is None and os.name == "nt" else "\r\n"
+        csv_file = csv.writer(file, lineterminator=line_ending)
         csv_file.writerow(output[0])
         for row in zip_longest(*output[1]):
             csv_file.writerow(row)
