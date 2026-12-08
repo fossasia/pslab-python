@@ -147,7 +147,7 @@ def collect(handler: SerialHandler, args: argparse.Namespace):
     output = instrument(handler, args.channels, args.duration)
 
     if args.file_path is not None:
-        file = open(args.file_path, "w")
+        file = open(args.file_path, "w", newline="")
     else:
         file = sys.stdout
 
