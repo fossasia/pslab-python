@@ -17,11 +17,13 @@ def _check_serial_access_permission():
         if os.geteuid() == 0:  # Running as root?
             return
 
-        for group in os.getgroups():
-            if grp.getgrgid(group).gr_name in (
-                "dialout",
-                "uucp",
-            ):
+        for group in (os.getegid(), *os.getgroups()):
+            try:
+                group_name = grp.getgrgid(group).gr_name
+            except KeyError:
+                continue
+
+            if group_name in ("dialout", "uucp"):
                 return
 
         udev_paths = [
