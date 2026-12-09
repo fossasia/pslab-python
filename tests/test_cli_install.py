@@ -141,3 +141,35 @@ def test_primary_serial_access_group_is_recognized(rules, monkeypatch, group):
     cli.cmdline(["install"])
 
     assert not target.exists()
+
+
+@pytest.mark.parametrize(
+    ("supplementary_groups", "has_rule", "has_access"),
+    [
+        ([20, 42424], False, True),
+        ([42425], True, True),
+        ([42425], False, False),
+    ],
+)
+def test_unmapped_groups_preserve_serial_access_checks(
+    rules, monkeypatch, supplementary_groups, has_rule, has_access
+):
+    _, target = rules
+    monkeypatch.setattr(cli.os, "geteuid", lambda: 1000)
+    monkeypatch.setattr(cli.os, "getegid", lambda: 42424, raising=False)
+    monkeypatch.setattr(
+        cli.os, "getgroups", lambda: supplementary_groups, raising=False
+    )
+    groups = {20: SimpleNamespace(gr_name="dialout")}
+    monkeypatch.setitem(
+        sys.modules, "grp", SimpleNamespace(getgrgid=groups.__getitem__)
+    )
+    monkeypatch.setattr(_serial.os.path, "isfile", lambda path: has_rule)
+
+    if has_access:
+        cli.cmdline(["install"])
+    else:
+        with pytest.raises(SystemExit, match="sudo pslab install"):
+            cli.cmdline(["install"])
+
+    assert not target.exists()

@@ -18,10 +18,12 @@ def _check_serial_access_permission():
             return
 
         for group in (os.getegid(), *os.getgroups()):
-            if grp.getgrgid(group).gr_name in (
-                "dialout",
-                "uucp",
-            ):
+            try:
+                group_name = grp.getgrgid(group).gr_name
+            except KeyError:
+                continue
+
+            if group_name in ("dialout", "uucp"):
                 return
 
         udev_paths = [
