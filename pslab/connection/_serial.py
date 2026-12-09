@@ -17,7 +17,7 @@ def _check_serial_access_permission():
         if os.geteuid() == 0:  # Running as root?
             return
 
-        for group in os.getgroups():
+        for group in (os.getegid(), *os.getgroups()):
             if grp.getgrgid(group).gr_name in (
                 "dialout",
                 "uucp",

@@ -22,6 +22,8 @@ import struct
 import sys
 import time
 from itertools import zip_longest
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import List, Tuple
 
 import numpy as np
@@ -34,6 +36,8 @@ from pslab.instrument.logic_analyzer import LogicAnalyzer
 from pslab.instrument.oscilloscope import Oscilloscope
 from pslab.instrument.waveform_generator import WaveformGenerator, PWMGenerator
 from pslab.serial_handler import SerialHandler
+
+_UDEV_RULE_PATH = Path("/etc/udev/rules.d/99-pslab.rules")
 
 
 def logic_analyzer(
@@ -488,23 +492,48 @@ def install(args: argparse.Namespace):
         print(f"Installation not required on {platform.system()}.")
         return
 
-    if args.force or os.geteuid() == 0:
-        _install()
+    if os.geteuid() == 0:
+        if not _install(force=args.force):
+            print("The udev rule is already installed. Use --force to replace it.")
         return
+
+    if args.force:
+        raise SystemExit("Use sudo pslab install --force to replace the udev rule.")
 
     try:
         _check_serial_access_permission()
     except PermissionError:
-        _install()
+        raise SystemExit("Use sudo pslab install to install the udev rule.") from None
     else:
         print("User is in dialout/uucp group or udev rule is already installed.")
 
 
-def _install():
-    udev_rules = os.path.join(pslab.__path__[0], "99-pslab.rules")
-    target = "/etc/udev/rules.d/99-pslab.rules"
-    shutil.copyfile(udev_rules, target)
-    return
+def _install(*, force: bool) -> bool:
+    target = _UDEV_RULE_PATH
+    if not force and target.exists():
+        return False
+
+    source = Path(pslab.__path__[0]) / target.name
+    staged = NamedTemporaryFile(dir=target.parent, prefix=".pslab-", delete=False)
+    temporary_rule = Path(staged.name)
+    try:
+        with staged, source.open("rb") as bundled_rule:
+            shutil.copyfileobj(bundled_rule, staged)
+
+        temporary_rule.chmod(0o644)
+        if force:
+            temporary_rule.replace(target)
+        else:
+            try:
+                # Publish the completed file only if another writer has not
+                # already installed a rule.
+                os.link(temporary_rule, target)
+            except FileExistsError:
+                return False
+    finally:
+        temporary_rule.unlink(missing_ok=True)
+
+    return True
 
 
 def add_install_args(subparser: argparse._SubParsersAction):
