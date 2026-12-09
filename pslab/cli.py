@@ -15,8 +15,8 @@ instrument='logic_analyzer', json=False, port=None)
 import argparse
 import csv
 import json
-import platform
 import os.path
+import platform
 import shutil
 import struct
 import sys
@@ -29,6 +29,7 @@ import mcbootflash
 
 import pslab
 import pslab.protocol as CP
+from pslab.connection._serial import _check_serial_access_permission
 from pslab.instrument.logic_analyzer import LogicAnalyzer
 from pslab.instrument.oscilloscope import Oscilloscope
 from pslab.instrument.waveform_generator import WaveformGenerator, PWMGenerator
@@ -483,20 +484,19 @@ def install(args: argparse.Namespace):
     args : :class:`argparse.Namespace`
         Parsed arguments.
     """
-    if not platform.system() == "Linux":
+    if platform.system() != "Linux":
         print(f"Installation not required on {platform.system()}.")
         return
+
+    if args.force or os.geteuid() == 0:
+        _install()
+        return
+
+    try:
+        _check_serial_access_permission()
+    except PermissionError:
+        _install()
     else:
-        try:
-            SerialHandler.check_serial_access_permission()
-        except OSError:
-            _install()
-            return
-
-        if args.force:
-            _install()
-            return
-
         print("User is in dialout/uucp group or udev rule is already installed.")
 
 
