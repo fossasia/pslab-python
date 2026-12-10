@@ -268,7 +268,10 @@ def get_parser() -> Tuple[argparse.ArgumentParser, argparse._SubParsersAction]:
         help="The name of the port to which the PSLab is connected",
     )
     functions = parser.add_subparsers(
-        title="Functions", dest="function", description="Functions to perform on PSLab."
+        title="Functions",
+        dest="function",
+        description="Functions to perform on PSLab.",
+        required=True,
     )
 
     return parser, functions
@@ -335,6 +338,7 @@ def add_wave_args(subparser: argparse._SubParsersAction):
     wave_functions = wave.add_subparsers(
         title="Wave Functions",
         dest="wave_function",
+        required=True,
     )
     wave_gen = wave_functions.add_parser("gen")
     wave_gen.add_argument(
@@ -406,6 +410,7 @@ def add_pwm_args(subparser: argparse._SubParsersAction):
     pwm_functions = pwm.add_subparsers(
         title="PWM Functions",
         dest="pwm_function",
+        required=True,
     )
     pwm_gen = pwm_functions.add_parser("gen")
     pwm_gen.add_argument(
