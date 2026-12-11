@@ -307,16 +307,32 @@ class ScienceLab:
     def _get_brgval(baudrate: int) -> int:
         return int((CP.CLOCK_RATE / (4 * baudrate)) - 1)
 
-    def read_log(self):
+    def read_log(self) -> bytes:
         """Read hardware debug log.
 
         Returns
         -------
         log : bytes
             Bytes read from the hardware debug log.
+
+        Raises
+        ------
+        NotImplementedError
+            Firmware version 3 or newer does not support reading the log.
+        TimeoutError
+            The device did not send a complete response.
         """
+        if self.firmware.major >= 3:
+            raise NotImplementedError("Firmware 3 removed the READ_LOG command.")
+
         self.device.send_byte(CP.COMMON)
         self.device.send_byte(CP.READ_LOG)
-        log = self.device.interface.readline().strip()
-        self.get_ack()
-        return log
+        log = bytearray()
+
+        while (byte := self.device.read(1)) != b"\n":
+            if not byte:
+                raise TimeoutError("Timed out while reading the hardware debug log.")
+            log.extend(byte)
+
+        self.device.get_ack()
+        return bytes(log).strip()
