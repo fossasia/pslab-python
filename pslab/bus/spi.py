@@ -437,14 +437,13 @@ class SPIMaster(_SPIPrimitive):
         Parameters
         ----------
         primary_prescaler : {0, 1, 2, 3}
-            Primary Prescaler for system clock :const:`CP.CLOCK_RATE`Hz.
-            (0,1,2,3) -> (64:1,16:1,4:1,1:1).
+            Primary system clock prescaler. Values 0, 1, 2, and 3 divide the
+            clock by 64, 16, 4, and 1, respectively.
         secondary_prescaler : {0, 1, 2, 3, 4, 5, 6, 7}
             Secondary prescaler (0,1,..7) -> (8:1,7:1,..1:1).
         CKE : {0, 1}
-            SPIx Clock Edge Select bit. Serial output data changes on transition
-            {0: from Idle clock state to active clock state,
-             1: from active clock state to Idle clock state}.
+            SPI clock edge select bit. With 0, output data changes as the clock
+            goes from idle to active. With 1, it changes from active to idle.
         CKP : {0, 1}
             Clock Polarity Select bit.
             Idle state for clock is a {0: low, 1: high} level.
@@ -465,14 +464,13 @@ class SPIMaster(_SPIPrimitive):
         Returns
         -------
         primary_prescaler : {0, 1, 2, 3}
-            Primary Prescaler for system clock :const:`CP.CLOCK_RATE`Hz.
-            (0,1,2,3) -> (64:1,16:1,4:1,1:1).
+            Primary system clock prescaler. Values 0, 1, 2, and 3 divide the
+            clock by 64, 16, 4, and 1, respectively.
         secondary_prescaler : {0, 1, 2, 3, 4, 5, 6, 7}
             Secondary prescaler (0,1,..7) -> (8:1,7:1,..1:1).
         CKE : {0, 1}
-            SPIx Clock Edge Select bit. Serial output data changes on transition
-            {0: from Idle clock state to active clock state,
-             1: from active clock state to Idle clock state}.
+            SPI clock edge select bit. With 0, output data changes as the clock
+            goes from idle to active. With 1, it changes from active to idle.
         CKP : {0, 1}
             Clock Polarity Select bit.
             Idle state for clock is a {0: low, 1: high} level.
