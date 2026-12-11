@@ -8,6 +8,7 @@ collection.
 from __future__ import annotations
 
 import time
+from contextlib import suppress
 from typing import Iterable, List
 
 import pslab.protocol as CP
@@ -17,6 +18,8 @@ from pslab.instrument.multimeter import Multimeter
 from pslab.instrument.oscilloscope import Oscilloscope
 from pslab.instrument.power_supply import PowerSupply
 from pslab.instrument.waveform_generator import PWMGenerator, WaveformGenerator
+
+_LEGACY_LOG_BUFFER_SIZE = 1500  # ERROR_BUFFLEN in firmware 2.
 
 
 class ScienceLab:
@@ -310,6 +313,11 @@ class ScienceLab:
     def read_log(self) -> bytes:
         """Read hardware debug log.
 
+        If the response is incomplete, reconnect before issuing another command.
+        The connection is closed because the next response may still contain
+        bytes from the incomplete log. Callers sharing the connection must
+        serialize this read with other device operations.
+
         Returns
         -------
         log : bytes
@@ -321,18 +329,37 @@ class ScienceLab:
             Firmware version 3 or newer does not support reading the log.
         TimeoutError
             The device did not send a complete response.
+        OSError
+            The response exceeded the firmware's log buffer size.
+        RuntimeError
+            The device did not acknowledge the log command.
         """
         if self.firmware.major >= 3:
             raise NotImplementedError("Firmware 3 removed the READ_LOG command.")
 
-        self.device.send_byte(CP.COMMON)
-        self.device.send_byte(CP.READ_LOG)
         log = bytearray()
 
-        while (byte := self.device.read(1)) != b"\n":
-            if not byte:
-                raise TimeoutError("Timed out while reading the hardware debug log.")
-            log.extend(byte)
+        try:
+            self.device.send_byte(CP.COMMON)
+            self.device.send_byte(CP.READ_LOG)
 
-        self.device.get_ack()
-        return bytes(log).strip()
+            for _ in range(_LEGACY_LOG_BUFFER_SIZE + 1):
+                byte = self.device.read(1)
+
+                if byte == b"\n":
+                    self.device.get_ack()
+                    return bytes(log).strip()
+
+                if not byte:
+                    raise TimeoutError(
+                        "Timed out while reading the hardware debug log."
+                    )
+
+                log.extend(byte)
+
+            raise OSError("Hardware debug log exceeds the firmware buffer size.")
+
+        except (OSError, RuntimeError):
+            with suppress(OSError):
+                self.device.disconnect()
+            raise
