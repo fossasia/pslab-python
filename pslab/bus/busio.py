@@ -119,8 +119,10 @@ class I2C(_I2CPrimitive):
         end = len(buffer) if end is None else end
         bytes_to_read = end - start
         self._start(address, 1)
-        buffer[start:end] = self._read(bytes_to_read)
-        self._stop()
+        try:
+            buffer[start:end] = self._read(bytes_to_read)
+        finally:
+            self._stop()
 
     def writeto(
         self,
