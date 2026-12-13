@@ -32,3 +32,8 @@ Pass a CircuitPython-compatible bus to the BH1750 light sensor driver::
 Use ``connect(bus, address=0x5C)`` when the sensor's address pin is high.
 The driver uses ``writeto`` and ``readfrom_into``; the old ``I.I2C`` bus
 with ``writeBulk`` and ``simpleRead`` is no longer supported.
+
+Access to a shared PSLab connection must be serialized by the caller. In
+particular, do not read measurements and change the range concurrently from
+different threads; the bus adapter's ``try_lock`` and ``unlock`` methods are
+placeholders, not synchronization primitives.

@@ -87,3 +87,35 @@ def test_read_measurement(bus, address, data, lux):
         ]
         * 2
     )
+
+
+@pytest.mark.parametrize("failure", ["data", "data_ack", "stop", "data_and_stop"])
+def test_read_recovers_after_communication_error(bus, failure):
+    i2c, device = bus
+    sensor = connect(i2c)
+    sensor.setRange("1000mLx")
+    device.reset_mock()
+    error = TimeoutError("communication timed out")
+    device.get_byte.side_effect = (
+        [error] if failure in ("data", "data_and_stop") else [1, 32]
+    )
+    device.get_ack.side_effect = {
+        "data": [1, 1],
+        "data_ack": [1, error, 1],
+        "stop": [1, 1, 1, error],
+        "data_and_stop": [1, error],
+    }[failure]
+
+    with pytest.raises(TimeoutError, match="communication timed out"):
+        sensor.getRaw()
+
+    assert device.mock_calls[-3:] == [
+        call.send_byte(CP.I2C_HEADER),
+        call.send_byte(CP.I2C_STOP),
+        call.get_ack(),
+    ]
+    assert i2c._mode is None
+    assert not i2c._running
+    device.get_ack.side_effect = None
+    device.get_byte.side_effect = [1, 32]
+    assert sensor.getRaw() == [240]
