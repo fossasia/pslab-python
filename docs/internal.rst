@@ -31,17 +31,5 @@ Digital channels
 Sources
 -------
 
-.. autoclass:: pslab.instrument.power_supply.Source
-    :members:
-    :undoc-members:
-    :show-inheritance:
-
-.. autoclass:: pslab.instrument.power_supply.VoltageSource
-    :members:
-    :undoc-members:
-    :show-inheritance:
-
-.. autoclass:: pslab.instrument.power_supply.CurrentSource
-    :members:
-    :undoc-members:
-    :show-inheritance:
+The programmable voltage and current sources are documented under
+:class:`~pslab.instrument.power_supply.PowerSupply`.
