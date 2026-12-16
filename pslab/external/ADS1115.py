@@ -3,8 +3,6 @@ from __future__ import print_function
 
 import time
 
-from numpy import int16
-
 try:
     from collections import OrderedDict
 except ImportError:
@@ -111,23 +109,24 @@ class ADS1115:
                        'setDataRate': self.sdr_selection.keys()}
 
     def __readInt__(self, addr):
-        return int16(self.__readUInt__(addr))
+        value = self.readRegister(addr)
+        return value - 0x10000 if value & 0x8000 else value
 
     def __readUInt__(self, addr):
-        vals = self.I2C.readBulk(self.ADDRESS, addr, 2)
-        v = 1. * ((vals[0] << 8) | vals[1])
-        return v
+        return float(self.readRegister(addr))
 
     def initTemperature(self):
         self.I2C.writeBulk(self.ADDRESS, [self.REG_CONTROL, self.CMD_TEMP])
         time.sleep(0.005)
 
     def readRegister(self, register):
-        vals = self.I2C.readBulk(self.ADDRESS, register, 2)
-        return (vals[0] << 8) | vals[1]
+        data = bytearray(2)
+        self.I2C.writeto_then_readfrom(self.ADDRESS, bytes([register]), data)
+        return int.from_bytes(data, byteorder="big")
 
     def writeRegister(self, reg, value):
-        self.I2C.writeBulk(self.ADDRESS, [reg, (value >> 8) & 0xFF, value & 0xFF])
+        data = bytes([reg, (value >> 8) & 0xFF, value & 0xFF])
+        self.I2C.writeto(self.ADDRESS, data)
 
     def setGain(self, gain):
         '''
@@ -193,10 +192,10 @@ class ADS1115:
         config |= self.REG_CONFIG_OS_SINGLE
         self.writeRegister(self.REG_POINTER_CONFIG, config);
         time.sleep(1. / self.rate + .002)  # convert to mS to S
-        return int16(self.readRegister(self.REG_POINTER_CONVERT)) * self.gain_scaling[self.gain]
+        return self.__readInt__(self.REG_POINTER_CONVERT) * self.gain_scaling[self.gain]
 
     def getLastResults(self):
-        return int16(self.readRegister(self.REG_POINTER_CONVERT)) * self.gain_scaling[self.gain]
+        return self.__readInt__(self.REG_POINTER_CONVERT) * self.gain_scaling[self.gain]
 
     def getRaw(self):
         '''
