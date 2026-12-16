@@ -35,6 +35,14 @@ def rawToRH(vals):
 class SHT21:
     """SHT21 sensor connected through :class:`pslab.bus.busio.I2C`.
 
+    Notes
+    -----
+    Calls are synchronous and not thread-safe. Serialize parameter selection,
+    reset and the complete measurement, including its conversion delay, with
+    other users of this sensor and the shared PSLab connection.
+    Legacy ``writeBulk``/``simpleRead`` and RadioLink objects are not supported;
+    pass a ``busio.I2C`` instance instead.
+
     Examples
     --------
     >>> from pslab.bus import busio

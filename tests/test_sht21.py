@@ -109,3 +109,46 @@ def test_bad_checksum_does_not_prevent_next_measurement(bus, parameter):
     assert sensor.getRaw() is False
     expected = 41.01 if parameter == "temperature" else 56.5
     assert sensor.getRaw() == pytest.approx([expected])
+
+
+@pytest.mark.parametrize(
+    "failure", ["read", "read_ack", "stop", "read_and_stop", "nack"]
+)
+def test_failed_transfer_releases_bus(bus, failure):
+    i2c, device, _ = bus
+    sensor = connect(i2c)
+    device.reset_mock()
+    read_error = TimeoutError("read timed out")
+    stop_error = TimeoutError("STOP timed out")
+    device.get_byte.side_effect = (
+        [read_error] if failure in ("read", "read_and_stop") else [0x80, 0x00, 0x23]
+    )
+    device.get_ack.side_effect = {
+        "read": [1, 1, 1],
+        "read_ack": [1, 1, read_error, 1],
+        "stop": [1, 1, 1, 1, 1, stop_error],
+        "read_and_stop": [1, 1, stop_error],
+        "nack": [1, 0x11, 1],
+    }[failure]
+
+    with pytest.raises(OSError) as caught:
+        sensor.getRaw()
+
+    if failure in ("read", "read_ack", "read_and_stop"):
+        assert caught.value is read_error
+    elif failure == "stop":
+        assert caught.value is stop_error
+    else:
+        assert "acknowledge" in str(caught.value)
+        device.get_byte.assert_not_called()
+
+    assert device.mock_calls[-3:] == [
+        call.send_byte(CP.I2C_HEADER),
+        call.send_byte(CP.I2C_STOP),
+        call.get_ack(),
+    ]
+    assert i2c._mode is None
+    assert not i2c._running
+    device.get_ack.side_effect = None
+    device.get_byte.side_effect = [0x80, 0x00, 0x23]
+    assert sensor.getRaw() == pytest.approx([41.01])
