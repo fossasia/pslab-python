@@ -13,3 +13,10 @@ motor
     :members:
     :undoc-members:
     :show-inheritance:
+
+SHT21
+-----
+
+.. automodule:: pslab.external.SHT21
+    :members:
+    :show-inheritance:
