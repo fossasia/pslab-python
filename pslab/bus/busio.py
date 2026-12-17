@@ -92,13 +92,13 @@ class I2C(_I2CPrimitive):
         """
         return self._scan(0x08, 0x77)
 
-    def try_lock(self) -> bool:  # pylint: disable=no-self-use
-        """Just a dummy method."""
-        return True
+    def try_lock(self) -> bool:
+        """Try to acquire the shared I2C transaction lock."""
+        return self._transaction_lock.acquire(blocking=False)
 
     def unlock(self) -> None:
-        """Just a dummy method."""
-        pass
+        """Release a previously acquired I2C transaction lock."""
+        self._transaction_lock.release()
 
     def readfrom_into(
         self, address: int, buffer: WriteableBuffer, *, start: int = 0, end: int = None
@@ -118,11 +118,19 @@ class I2C(_I2CPrimitive):
         """
         end = len(buffer) if end is None else end
         bytes_to_read = end - start
-        self._start(address, 1)
+        operation_error = None
         try:
+            self._start(address, 1)
             buffer[start:end] = self._read(bytes_to_read)
+        except BaseException as exc:
+            operation_error = exc
+            raise
         finally:
-            self._stop()
+            try:
+                self._stop()
+            except BaseException:
+                if operation_error is None:
+                    raise
 
     def writeto(
         self,
@@ -153,8 +161,19 @@ class I2C(_I2CPrimitive):
         if stop:
             self._write_bulk(address, buffer[start:end])
         else:
-            self._start(address, 0)
-            self._send(buffer[start:end])
+            operation_error = None
+            try:
+                self._start(address, 0)
+                self._send(buffer[start:end])
+            except BaseException as exc:
+                operation_error = exc
+                raise
+            finally:
+                if operation_error is not None:
+                    try:
+                        self._stop()
+                    except BaseException:
+                        pass
 
     def writeto_then_readfrom(
         self,
@@ -189,13 +208,23 @@ class I2C(_I2CPrimitive):
         out_end = len(buffer_out) if out_end is None else out_end
         in_end = len(buffer_in) if in_end is None else in_end
         bytes_to_read = in_end - in_start
-        self._start(address, 0)
+        operation_error = None
         try:
+            self._start(address, 0)
             self._send(buffer_out[out_start:out_end])
             self._restart(address, 1)
             buffer_in[in_start:in_end] = self._read(bytes_to_read)
+        except BaseException as exc:
+            operation_error = exc
+            raise
         finally:
-            self._stop()
+            try:
+                self._stop()
+            except BaseException:
+                if operation_error is None:
+                    raise
+
+
 
 
 class SPI(_SPIPrimitive):

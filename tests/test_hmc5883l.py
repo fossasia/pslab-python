@@ -100,6 +100,16 @@ def test_get_raw_reads_and_scales_signed_axis_values(bus, raw_values, expected):
     assert call.send_byte(CP.I2C_RESTART) in device.mock_calls
     assert call.send_byte(CP.I2C_READ_MORE) in device.mock_calls
     assert call.send_byte(CP.I2C_READ_END) in device.mock_calls
+    register_pointer_write = [
+        call.send_byte(CP.I2C_HEADER),
+        call.send_byte(CP.I2C_SEND_BURST),
+        call.send_byte(0x03),
+    ]
+    calls = device.mock_calls
+    assert any(
+        calls[index : index + len(register_pointer_write)] == register_pointer_write
+        for index in range(len(calls) - len(register_pointer_write) + 1)
+    )
 
 
 @pytest.mark.parametrize("values", [bytearray(), bytearray([1, 2, 3])])
@@ -111,6 +121,43 @@ def test_get_raw_returns_false_for_incomplete_data(bus, monkeypatch, values):
 
     assert sensor.getRaw() is False
     get_vals.assert_called_once_with(0x03, 6)
+
+
+def _make_stop_ack_fail(device):
+    """Raise on the ACK immediately following the STOP command."""
+    stop_pending = False
+
+    def send_byte(value):
+        nonlocal stop_pending
+        if value == CP.I2C_STOP:
+            stop_pending = True
+
+    def get_ack():
+        nonlocal stop_pending
+        if stop_pending:
+            stop_pending = False
+            raise RuntimeError("STOP failed")
+        return 1
+
+    device.send_byte.side_effect = send_byte
+    device.get_ack.side_effect = get_ack
+
+
+def test_failed_start_attempts_stop_and_preserves_start_error(bus):
+    i2c, device = bus
+    sensor = connect(i2c)
+    device.reset_mock()
+    device.get_ack.side_effect = [
+        TimeoutError("START ACK failed"),
+        1,
+    ]
+
+    with pytest.raises(TimeoutError, match="START ACK failed"):
+        sensor.getRaw()
+
+    assert call.send_byte(CP.I2C_STOP) in device.mock_calls
+    assert not i2c._running
+    assert i2c._mode is None
 
 
 @pytest.mark.parametrize("failure", ["read", "stop"])
@@ -125,21 +172,148 @@ def test_get_raw_recovers_bus_after_transaction_error(bus, failure):
         expected_error = "read timed out"
     else:
         device.get_byte.side_effect = valid_data
-        device.get_ack.side_effect = [1] * 8 + [RuntimeError("STOP failed")]
+        _make_stop_ack_fail(device)
         expected_error = "STOP failed"
 
     with pytest.raises((TimeoutError, RuntimeError), match=expected_error):
         sensor.getRaw()
 
-    assert i2c._mode is None
-    assert not i2c._running
+    if failure == "stop":
+        assert i2c._needs_reinit
+        assert i2c._mode == 1
+    else:
+        assert not i2c._needs_reinit
+        assert i2c._mode is None
 
+    device.reset_mock()
+    device.send_byte.side_effect = None
     device.get_ack.side_effect = None
     device.get_ack.return_value = 1
     device.get_byte.side_effect = valid_data
+
     assert sensor.getRaw() == pytest.approx(
         [1000 / 230.0, 300 / 230.0, -1000 / 230.0]
     )
+    if failure == "stop":
+        assert call.send_byte(CP.I2C_INIT) in device.mock_calls
+        assert call.send_byte(CP.I2C_CONFIG) in device.mock_calls
+
+
+def test_read_error_is_preserved_when_stop_cleanup_also_fails(bus):
+    i2c, device = bus
+    sensor = connect(i2c)
+    device.reset_mock()
+    device.get_byte.side_effect = TimeoutError("measurement read failed")
+    _make_stop_ack_fail(device)
+
+    with pytest.raises(TimeoutError, match="measurement read failed"):
+        sensor.getRaw()
+
+    assert i2c._needs_reinit
+
+
+def test_failed_gain_write_is_reapplied_before_read(bus):
+    i2c, device = bus
+    sensor = connect(i2c)
+    device.reset_mock()
+    device.get_ack.side_effect = TimeoutError("gain ACK timed out")
+
+    with pytest.raises(TimeoutError, match="gain ACK timed out"):
+        sensor.setGain(2)
+
+    assert sensor._state.gain_unknown
+    device.reset_mock()
+    device.get_ack.side_effect = None
+    device.get_ack.return_value = 1
+    device.get_byte.side_effect = bytes([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C])
+
+    assert sensor.getRaw() == pytest.approx(
+        [1000 / 330.0, 300 / 330.0, -1000 / 330.0]
+    )
+    gain_write = [
+        call.send_byte(CP.I2C_HEADER),
+        call.send_byte(CP.I2C_WRITE_BULK),
+        call.send_byte(0x1E),
+        call.send_byte(2),
+        call.send_byte(0x01),
+        call.send_byte(0xC0),
+    ]
+    calls = device.mock_calls
+    assert any(
+        calls[index : index + len(gain_write)] == gain_write
+        for index in range(len(calls) - len(gain_write) + 1)
+    )
+    assert not sensor._state.gain_unknown
+
+
+def test_sensor_wrappers_share_gain_state_for_same_bus_and_address(bus):
+    i2c, device = bus
+    first = connect(i2c)
+    second = connect(i2c)
+
+    first.setGain(2)
+
+    assert first._gain_lock is second._gain_lock
+    assert second.gainValue == first.gainValue
+    device.reset_mock()
+    device.get_byte.side_effect = bytes([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C])
+
+    assert second.getRaw() == pytest.approx(
+        [1000 / 330.0, 300 / 330.0, -1000 / 330.0]
+    )
+
+
+def test_get_raw_waits_for_a_fresh_conversion_after_gain_change(bus, monkeypatch):
+    i2c, device = bus
+    sensor = connect(i2c)
+    clock = [100.0]
+    sleeps = []
+
+    def fake_sleep(delay):
+        sleeps.append(delay)
+        clock[0] += delay
+
+    monkeypatch.setattr("pslab.external.HMC5883L.monotonic", lambda: clock[0])
+    monkeypatch.setattr("pslab.external.HMC5883L.sleep", fake_sleep)
+    sensor.setGain(2)
+    expected_delay = 1 / sensor.dataOutputRate_choices[sensor.dataOutputRate] + 0.005
+    device.get_byte.side_effect = bytes([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C])
+
+    sensor.getRaw()
+
+    assert sleeps == pytest.approx([expected_delay])
+    assert sensor._state.settle_until == 0.0
+
+
+def test_i2c_adapters_share_a_lock_for_the_same_connection(bus):
+    i2c, device = bus
+    second_adapter = busio.I2C(device)
+    device.reset_mock()
+    read_started = Event()
+    release_read = Event()
+    values = iter([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C])
+
+    def read_byte():
+        read_started.set()
+        assert release_read.wait(timeout=2)
+        return next(values)
+
+    device.get_byte.side_effect = read_byte
+    reader = Thread(
+        target=lambda: i2c.writeto_then_readfrom(0x1E, bytes([0x03]), bytearray(6))
+    )
+    reader.start()
+    assert read_started.wait(timeout=1)
+
+    # A second adapter sharing the same connection cannot enter the bus while
+    # the first adapter's combined write/read transaction is in progress.
+    assert not second_adapter._transaction_lock.acquire(blocking=False)
+    release_read.set()
+    reader.join(timeout=2)
+
+    assert not reader.is_alive()
+    assert second_adapter._transaction_lock.acquire(blocking=False)
+    second_adapter._transaction_lock.release()
 
 
 def test_set_gain_waits_for_an_in_progress_read():
