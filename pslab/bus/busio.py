@@ -119,18 +119,21 @@ class I2C(_I2CPrimitive):
         end = len(buffer) if end is None else end
         bytes_to_read = end - start
         operation_error = None
+        started = False
         try:
             self._start(address, 1)
+            started = True
             buffer[start:end] = self._read(bytes_to_read)
         except BaseException as exc:
             operation_error = exc
             raise
         finally:
-            try:
-                self._stop()
-            except BaseException:
-                if operation_error is None:
-                    raise
+            if started:
+                try:
+                    self._stop()
+                except BaseException:
+                    if operation_error is None:
+                        raise
 
     def writeto(
         self,
@@ -162,14 +165,16 @@ class I2C(_I2CPrimitive):
             self._write_bulk(address, buffer[start:end])
         else:
             operation_error = None
+            started = False
             try:
                 self._start(address, 0)
+                started = True
                 self._send(buffer[start:end])
             except BaseException as exc:
                 operation_error = exc
                 raise
             finally:
-                if operation_error is not None:
+                if started and operation_error is not None:
                     try:
                         self._stop()
                     except BaseException:
@@ -209,8 +214,10 @@ class I2C(_I2CPrimitive):
         in_end = len(buffer_in) if in_end is None else in_end
         bytes_to_read = in_end - in_start
         operation_error = None
+        started = False
         try:
             self._start(address, 0)
+            started = True
             self._send(buffer_out[out_start:out_end])
             self._restart(address, 1)
             buffer_in[in_start:in_end] = self._read(bytes_to_read)
@@ -218,11 +225,12 @@ class I2C(_I2CPrimitive):
             operation_error = exc
             raise
         finally:
-            try:
-                self._stop()
-            except BaseException:
-                if operation_error is None:
-                    raise
+            if started:
+                try:
+                    self._stop()
+                except BaseException:
+                    if operation_error is None:
+                        raise
 
 
 
