@@ -17,7 +17,7 @@ def sensor(monkeypatch):
         self.writes.append((bytearray(data), register_address))
 
     def fake_read(self, bytes_to_read, register_address=0):
-        assert bytes_to_read == len(self.read_data)
+        assert bytes_to_read == 6
         assert register_address == 0x03
         return self.read_data
 
