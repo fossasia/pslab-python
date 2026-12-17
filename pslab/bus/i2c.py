@@ -19,7 +19,7 @@ Connect to the PSLab's built-in DS1307 RTC:
 """
 
 import logging
-from threading import RLock, get_ident
+from threading import Lock, RLock, get_ident
 from typing import List
 
 import pslab.protocol as CP
@@ -31,6 +31,7 @@ __all__ = (
     "I2CSlave",
 )
 logger = logging.getLogger(__name__)
+_BUS_STATE_INIT_LOCK = Lock()
 
 
 class _I2CBusState:
@@ -43,6 +44,7 @@ class _I2CBusState:
         self.needs_reinit = False
         self.frequency = 125e3
         self.owner = None
+        self.pending_ack_responses = 0
 
 
 class _I2CPrimitive:
@@ -69,10 +71,11 @@ class _I2CPrimitive:
 
     def __init__(self, device: ConnectionHandler | None = None):
         self._device = device if device is not None else autoconnect()
-        state = getattr(self._device, "_pslab_i2c_bus_state", None)
-        if state is None:
-            state = _I2CBusState()
-            setattr(self._device, "_pslab_i2c_bus_state", state)
+        with _BUS_STATE_INIT_LOCK:
+            state = getattr(self._device, "_pslab_i2c_bus_state", None)
+            if state is None:
+                state = _I2CBusState()
+                setattr(self._device, "_pslab_i2c_bus_state", state)
         self._bus_state = state
         self._transaction_lock = state.lock
 
@@ -105,7 +108,7 @@ class _I2CPrimitive:
         with self._transaction_lock:
             self._device.send_byte(CP.I2C_HEADER)
             self._device.send_byte(CP.I2C_INIT)
-            self._device.get_ack()
+            self._get_ack()
 
     def _configure(self, frequency: float):
         """Configure bus frequency.
@@ -127,7 +130,7 @@ class _I2CPrimitive:
                 self._device.send_byte(CP.I2C_HEADER)
                 self._device.send_byte(CP.I2C_CONFIG)
                 self._device.send_int(brgval)
-                self._device.get_ack()
+                self._get_ack()
                 self._bus_state.frequency = frequency
         else:
             min_frequency = self._get_i2c_frequency(self._MAX_BRGVAL)
@@ -135,10 +138,39 @@ class _I2CPrimitive:
             e = f"Frequency must be between {min_frequency} and {max_frequency} Hz."
             raise ValueError(e)
 
+    def _get_ack(self):
+        """Read an ACK and remember responses that arrive after a timeout."""
+        try:
+            return self._device.get_ack()
+        except TimeoutError:
+            self._bus_state.pending_ack_responses += 1
+            self._needs_reinit = True
+            raise
+
+    def _drain_pending_acknowledgements(self):
+        """Consume timed-out command responses before issuing new commands."""
+        while self._bus_state.pending_ack_responses:
+            try:
+                self._device.get_ack()
+            except TimeoutError as exc:
+                raise RuntimeError(
+                    "Cannot recover I2C bus while an earlier response is unread"
+                ) from exc
+            except RuntimeError as exc:
+                self._bus_state.pending_ack_responses -= 1
+                raise RuntimeError(
+                    "Unexpected response while draining pending I2C acknowledgements"
+                ) from exc
+            else:
+                self._bus_state.pending_ack_responses -= 1
+
     def _recover(self):
         """Clear a stalled I2C bus and reinitialize the hardware controller."""
         if not self._needs_reinit:
             return
+
+        # Drain any late response before issuing recovery commands.
+        self._drain_pending_acknowledgements()
 
         # A slave may be holding SDA while waiting for the rest of a byte.
         # The firmware exposes one SCL pulse per command; I2C bus clear uses
@@ -147,13 +179,13 @@ class _I2CPrimitive:
             self._device.send_byte(CP.I2C_HEADER)
             self._device.send_byte(CP.I2C_PULLDOWN_SCL)
             self._device.send_int(5)
-            self._device.get_ack()
+            self._get_ack()
 
         # Try to leave the external bus in the idle condition before resetting
         # the peripheral itself.
         self._device.send_byte(CP.I2C_HEADER)
         self._device.send_byte(CP.I2C_STOP)
-        self._device.get_ack()
+        self._get_ack()
 
         target_brg = self._get_i2c_brgval(self._bus_state.frequency)
         if not self._MIN_BRGVAL <= target_brg <= self._MAX_BRGVAL:
@@ -171,7 +203,7 @@ class _I2CPrimitive:
             self._device.send_byte(CP.I2C_HEADER)
             self._device.send_byte(CP.I2C_CONFIG)
             self._device.send_int(baud_rate)
-            self._device.get_ack()
+            self._get_ack()
 
         self._running = False
         self._mode = None
@@ -211,7 +243,13 @@ class _I2CPrimitive:
         return addrs
 
     def _start(self, address: int, mode: int) -> int:
-        """Initiate I2C transfer and hold the shared bus lock until STOP."""
+        """Initiate a transfer or repeat START for this thread's open transfer."""
+        if self._bus_state.owner == get_ident() and self._mode is not None:
+            if self._needs_reinit:
+                self._stop()
+            else:
+                return self._restart(address, mode)
+
         self._transaction_lock.acquire()
         start_attempted = False
 
@@ -219,13 +257,13 @@ class _I2CPrimitive:
             self._recover()
             if self._mode is not None:
                 msg = (
-                    f"An I2C transaction is already active on peripheral 0x{address:X}. "
-                    "Use _restart instead."
+                    f"An I2C transaction is already active on "
+                    f"peripheral 0x{address:X}. Use _restart instead."
                 )
                 raise RuntimeError(msg)
 
             self._device.send_byte(CP.I2C_HEADER)
-            secondary = CP.I2C_START if not self._running else CP.I2C_RESTART
+            secondary = CP.I2C_START
 
             # Record the in-flight transaction before sending START. If the
             # command or its ACK fails, cleanup must still attempt STOP.
@@ -236,15 +274,16 @@ class _I2CPrimitive:
 
             self._device.send_byte(secondary)
             self._device.send_byte((address << 1) | mode)
-            response = self._device.get_ack()
+            response = self._get_ack()
             return response >> 4
-        except BaseException:
+        except Exception:
             if start_attempted:
                 try:
                     self._stop()
-                except BaseException:
-                    # Preserve the original START/address/ACK error.
-                    pass
+                except Exception:
+                    logger.exception(
+                        "Failed to stop I2C after an unsuccessful START/address phase"
+                    )
             else:
                 self._transaction_lock.release()
             raise
@@ -270,7 +309,7 @@ class _I2CPrimitive:
         self._device.send_byte(CP.I2C_HEADER)
         self._device.send_byte(CP.I2C_RESTART)
         self._device.send_byte((address << 1) | mode)
-        response = self._device.get_ack()
+        response = self._get_ack()
         ackstat = response >> 4
         self._running = True
         self._mode = mode
@@ -281,12 +320,13 @@ class _I2CPrimitive:
         """Stop I2C transfer, retaining uncertain state until controller recovery."""
         try:
             if self._running or self._mode is not None:
+                self._drain_pending_acknowledgements()
                 self._device.send_byte(CP.I2C_HEADER)
                 self._device.send_byte(CP.I2C_STOP)
-                self._device.get_ack()
+                self._get_ack()
                 self._running = False
                 self._mode = None
-        except BaseException:
+        except Exception:
             # A failed STOP may not have reached the controller. Do not claim
             # that the hardware is idle; the next transaction must reinitialize it.
             self._needs_reinit = True
@@ -300,7 +340,7 @@ class _I2CPrimitive:
         """Wait for I2C."""
         self._device.send_byte(CP.I2C_HEADER)
         self._device.send_byte(CP.I2C_WAIT)
-        self._device.get_ack()
+        self._get_ack()
 
     @property
     def _status(self):
@@ -340,7 +380,7 @@ class _I2CPrimitive:
         self._device.send_byte(CP.I2C_HEADER)
         self._device.send_byte(CP.I2C_STATUS)
         status = self._device.get_int()
-        self._device.get_ack()
+        self._get_ack()
 
         return status
 
@@ -365,7 +405,7 @@ class _I2CPrimitive:
         self._device.send_byte(CP.I2C_HEADER)
         self._device.send_byte(CP.I2C_SEND)
         self._device.send_byte(data)  # data byte
-        response = self._device.get_ack() >> 4  # ACKSTAT
+        response = self._get_ack() >> 4  # ACKSTAT
 
         return response
 
@@ -421,7 +461,7 @@ class _I2CPrimitive:
             for byte in bytes_to_write:
                 self._device.send_byte(byte)
 
-            self._device.get_ack()
+            self._get_ack()
 
     def _read_more(self) -> int:
         """Read data from I2C then send ACK.
@@ -439,7 +479,7 @@ class _I2CPrimitive:
         self._device.send_byte(CP.I2C_HEADER)
         self._device.send_byte(CP.I2C_READ_MORE)
         data = self._device.get_byte()
-        self._device.get_ack()
+        self._get_ack()
 
         return data
 
@@ -459,7 +499,7 @@ class _I2CPrimitive:
         self._device.send_byte(CP.I2C_HEADER)
         self._device.send_byte(CP.I2C_READ_END)
         data = self._device.get_byte()
-        self._device.get_ack()
+        self._get_ack()
 
         return data
 
@@ -502,11 +542,9 @@ class _I2CPrimitive:
             self._device.send_byte(register_address)
             self._device.send_byte(bytes_to_read)
             data = self._device.read(bytes_to_read)
-            self._device.get_ack()
+            self._get_ack()
 
             return bytearray(data)
-
-
 
 class I2CMaster(_I2CPrimitive):
     """I2C bus controller.

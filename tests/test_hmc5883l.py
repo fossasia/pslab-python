@@ -21,13 +21,24 @@ def bus():
 
 
 def write_calls(address, register, value):
-    return [
+    calls = [
         call.send_byte(CP.I2C_HEADER),
-        call.send_byte(CP.I2C_WRITE_BULK),
-        call.send_byte(address),
-        call.send_byte(2),
-        call.send_byte(register),
-        call.send_byte(value),
+        call.send_byte(CP.I2C_START),
+        call.send_byte(address << 1),
+        call.get_ack(),
+    ]
+    for byte in (register, value):
+        calls.extend(
+            [
+                call.send_byte(CP.I2C_HEADER),
+                call.send_byte(CP.I2C_SEND),
+                call.send_byte(byte),
+                call.get_ack(),
+            ]
+        )
+    return calls + [
+        call.send_byte(CP.I2C_HEADER),
+        call.send_byte(CP.I2C_STOP),
         call.get_ack(),
     ]
 
@@ -94,23 +105,21 @@ def test_get_raw_reads_and_scales_signed_axis_values(bus, raw_values, expected):
     sensor = connect(i2c)
     device.reset_mock()
     # First discard the previous output, poll RDY, then read the new sample.
-    device.get_byte.side_effect = bytes(6) + bytes([0x01]) + raw_values
+    device.get_byte.side_effect = bytes(6) + bytes([0x01]) + bytes(6) + bytes([0x01]) + raw_values
 
     assert sensor.getRaw() == pytest.approx(expected)
 
     assert call.send_byte(CP.I2C_RESTART) in device.mock_calls
     assert call.send_byte(CP.I2C_READ_MORE) in device.mock_calls
     assert call.send_byte(CP.I2C_READ_END) in device.mock_calls
-    register_pointer_write = [
-        call.send_byte(CP.I2C_HEADER),
-        call.send_byte(CP.I2C_SEND_BURST),
-        call.send_byte(0x03),
-    ]
     calls = device.mock_calls
-    assert any(
-        calls[index : index + len(register_pointer_write)] == register_pointer_write
-        for index in range(len(calls) - len(register_pointer_write) + 1)
-    )
+    pointers = [
+        calls[index + 1].args[0]
+        for index, item in enumerate(calls[:-1])
+        if item == call.send_byte(CP.I2C_SEND_BURST)
+        and calls[index + 1].args
+    ]
+    assert pointers[:5] == [0x03, sensor.STATUS, 0x03, sensor.STATUS, 0x03]
 
 
 @pytest.mark.parametrize("values", [bytearray(), bytearray([1, 2, 3])])
@@ -151,6 +160,7 @@ def test_failed_start_attempts_stop_and_preserves_start_error(bus):
     device.reset_mock()
     device.get_ack.side_effect = [
         TimeoutError("START ACK failed"),
+        1,
         1,
     ]
 
@@ -208,6 +218,47 @@ def test_get_raw_recovers_bus_after_transaction_error(bus, failure):
         ]
 
 
+def test_late_stop_ack_is_drained_before_bus_recovery(bus):
+    i2c, device = bus
+    sensor = connect(i2c)
+    device.reset_mock()
+    sensor._state.gain_sample_pending = False
+    stop_pending = False
+    valid_data = bytes([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C])
+
+    def send_byte(value):
+        nonlocal stop_pending
+        if value == CP.I2C_STOP:
+            stop_pending = True
+
+    def get_ack():
+        nonlocal stop_pending
+        if stop_pending:
+            stop_pending = False
+            raise TimeoutError("STOP response arrived late")
+        return 1
+
+    device.send_byte.side_effect = send_byte
+    device.get_ack.side_effect = get_ack
+    device.get_byte.side_effect = valid_data
+
+    with pytest.raises(TimeoutError, match="STOP response arrived late"):
+        sensor.getRaw()
+
+    assert i2c._bus_state.pending_ack_responses == 1
+
+    device.send_byte.side_effect = None
+    device.get_ack.side_effect = None
+    device.get_ack.return_value = 1
+    device.get_byte.side_effect = valid_data
+
+    assert sensor.getRaw() == pytest.approx(
+        [1000 / 230.0, 300 / 230.0, -1000 / 230.0]
+    )
+    assert i2c._bus_state.pending_ack_responses == 0
+    assert device.mock_calls.count(call.send_byte(CP.I2C_PULLDOWN_SCL)) == 9
+
+
 def test_read_error_is_preserved_when_stop_cleanup_also_fails(bus):
     i2c, device = bus
     sensor = connect(i2c)
@@ -238,20 +289,15 @@ def test_failed_gain_write_is_reapplied_before_read(bus):
     device.get_byte.side_effect = (
         bytes(6)
         + bytes([0x01])
+        + bytes(6)
+        + bytes([0x01])
         + bytes([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C])
     )
 
     assert sensor.getRaw() == pytest.approx(
         [1000 / 330.0, 300 / 330.0, -1000 / 330.0]
     )
-    gain_write = [
-        call.send_byte(CP.I2C_HEADER),
-        call.send_byte(CP.I2C_WRITE_BULK),
-        call.send_byte(0x1E),
-        call.send_byte(2),
-        call.send_byte(0x01),
-        call.send_byte(0xC0),
-    ]
+    gain_write = write_calls(0x1E, 0x01, 0xC0)
     calls = device.mock_calls
     assert any(
         calls[index : index + len(gain_write)] == gain_write
@@ -273,6 +319,8 @@ def test_sensor_wrappers_share_gain_state_for_same_bus_and_address(bus):
     device.get_byte.side_effect = (
         bytes(6)
         + bytes([0x01])
+        + bytes(6)
+        + bytes([0x01])
         + bytes([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C])
     )
 
@@ -287,9 +335,11 @@ def test_get_raw_discards_stale_sample_and_waits_for_rdy(bus, monkeypatch):
     sensor.setGain(2)
     sleeps = []
     reads = [
-        bytearray(6),  # Discard output produced with the previous gain.
-        bytearray([0x00]),  # No new conversion is ready yet.
-        bytearray([0x01]),  # RDY bit is set for a fresh conversion.
+        bytearray(6),  # Drain output produced before the gain change.
+        bytearray([0x01]),  # First conversion still uses the previous gain.
+        bytearray(6),  # Discard the conversion made with the previous gain.
+        bytearray([0x00]),  # New-gain conversion is not ready yet.
+        bytearray([0x01]),  # RDY for a conversion made with the new gain.
         bytearray([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C]),
     ]
     get_vals = Mock(side_effect=reads)
@@ -307,11 +357,43 @@ def test_get_raw_discards_stale_sample_and_waits_for_rdy(bus, monkeypatch):
     assert get_vals.call_args_list == [
         call(0x03, 6),
         call(sensor.STATUS, 1),
+        call(0x03, 6),
+        call(sensor.STATUS, 1),
         call(sensor.STATUS, 1),
         call(0x03, 6),
     ]
     assert sleeps == pytest.approx([0.001])
     assert not sensor._state.gain_sample_pending
+
+
+def test_writeto_stop_false_can_be_finished_with_public_stop(bus):
+    i2c, device = bus
+    second_adapter = busio.I2C(device)
+    device.reset_mock()
+
+    i2c.writeto(0x1E, bytes([0x03]), stop=False)
+
+    assert i2c._mode == 0
+    assert not second_adapter._transaction_lock.acquire(blocking=False)
+    i2c.stop()
+
+    assert not i2c._running
+    assert i2c._mode is None
+    assert second_adapter._transaction_lock.acquire(blocking=False)
+    second_adapter._transaction_lock.release()
+
+
+def test_writeto_rejects_address_nack_without_sending_data(bus):
+    i2c, device = bus
+    device.get_ack.side_effect = [0x11, 1]
+
+    with pytest.raises(OSError, match="write address"):
+        i2c.writeto(0x1E, bytes([0x03, 0x01]))
+
+    assert call.send_byte(CP.I2C_SEND) not in device.mock_calls
+    assert call.send_byte(CP.I2C_STOP) in device.mock_calls
+    assert not i2c._running
+    assert i2c._mode is None
 
 
 def test_i2c_adapters_share_a_lock_for_the_same_connection(bus):
@@ -368,7 +450,7 @@ def test_set_gain_waits_for_an_in_progress_read():
         def __exit__(self, exc_type, exc_value, traceback):
             self._lock.release()
 
-    i2c = Mock()
+    i2c = Mock(spec=busio.I2C)
     read_started = Event()
     release_read = Event()
     gain_write_started = Event()

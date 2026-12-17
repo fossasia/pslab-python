@@ -28,15 +28,19 @@ Get gyro reading from BNO055 using adafruit_bno055, board(just a wrapper for bus
 >>> print(sensor.gyro)
 """
 
+import logging
 import time
 from enum import Enum
 from itertools import zip_longest
+from threading import get_ident
 from typing import List, Union, Optional
 
 from pslab.bus.i2c import _I2CPrimitive
 from pslab.bus.spi import _SPIPrimitive
 from pslab.bus.uart import _UARTPrimitive
 from pslab.connection import ConnectionHandler
+
+logger = logging.getLogger(__name__)
 
 __all__ = (
     "I2C",
@@ -100,6 +104,20 @@ class I2C(_I2CPrimitive):
         """Release a previously acquired I2C transaction lock."""
         self._transaction_lock.release()
 
+    def stop(self) -> None:
+        """Complete or abort a transfer previously opened with stop=False."""
+        if self._bus_state.owner != get_ident() or self._mode is None:
+            raise RuntimeError("No open I2C transaction is owned by this thread")
+        self._stop()
+
+    @staticmethod
+    def _check_ack(ackstat: int, address: int, phase: str) -> None:
+        """Raise when an I2C slave does not acknowledge an address or data byte."""
+        if ackstat:
+            raise OSError(
+                f"I2C {phase} was not acknowledged by slave 0x{address:02X}"
+            )
+
     def readfrom_into(
         self, address: int, buffer: WriteableBuffer, *, start: int = 0, end: int = None
     ) -> None:
@@ -121,19 +139,23 @@ class I2C(_I2CPrimitive):
         operation_error = None
         started = False
         try:
-            self._start(address, 1)
+            ackstat = self._start(address, 1)
             started = True
+            self._check_ack(ackstat, address, "read address")
             buffer[start:end] = self._read(bytes_to_read)
-        except BaseException as exc:
+        except Exception as exc:
             operation_error = exc
             raise
         finally:
             if started:
                 try:
                     self._stop()
-                except BaseException:
+                except Exception:
                     if operation_error is None:
                         raise
+                    logger.exception(
+                        "Failed to send I2C STOP while preserving the read error"
+                    )
 
     def writeto(
         self,
@@ -161,24 +183,32 @@ class I2C(_I2CPrimitive):
         """
         end = len(buffer) if end is None else end
 
-        if stop:
-            self._write_bulk(address, buffer[start:end])
-        else:
-            operation_error = None
-            started = False
-            try:
-                self._start(address, 0)
-                started = True
-                self._send(buffer[start:end])
-            except BaseException as exc:
-                operation_error = exc
-                raise
-            finally:
-                if started and operation_error is not None:
-                    try:
-                        self._stop()
-                    except BaseException:
-                        pass
+        operation_error = None
+        started = False
+        try:
+            ackstat = self._start(address, 0)
+            started = True
+            self._check_ack(ackstat, address, "write address")
+            for value in buffer[start:end]:
+                self._check_ack(self._send_byte(value), address, "write data")
+            if stop:
+                try:
+                    self._stop()
+                finally:
+                    started = False
+        except Exception as exc:
+            operation_error = exc
+            raise
+        finally:
+            if started and (operation_error is not None or stop):
+                try:
+                    self._stop()
+                except Exception:
+                    if operation_error is None:
+                        raise
+                    logger.exception(
+                        "Failed to send I2C STOP while preserving the write error"
+                    )
 
     def writeto_then_readfrom(
         self,
@@ -216,23 +246,27 @@ class I2C(_I2CPrimitive):
         operation_error = None
         started = False
         try:
-            self._start(address, 0)
+            ackstat = self._start(address, 0)
             started = True
-            self._send(buffer_out[out_start:out_end])
-            self._restart(address, 1)
+            self._check_ack(ackstat, address, "write address")
+            for value in buffer_out[out_start:out_end]:
+                self._check_ack(self._send_byte(value), address, "write data")
+            ackstat = self._restart(address, 1)
+            self._check_ack(ackstat, address, "read address")
             buffer_in[in_start:in_end] = self._read(bytes_to_read)
-        except BaseException as exc:
+        except Exception as exc:
             operation_error = exc
             raise
         finally:
             if started:
                 try:
                     self._stop()
-                except BaseException:
+                except Exception:
                     if operation_error is None:
                         raise
-
-
+                    logger.exception(
+                        "Failed to send I2C STOP while preserving the transfer error"
+                    )
 
 
 class SPI(_SPIPrimitive):
