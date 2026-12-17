@@ -119,8 +119,10 @@ class I2C(_I2CPrimitive):
         end = len(buffer) if end is None else end
         bytes_to_read = end - start
         self._start(address, 1)
-        buffer[start:end] = self._read(bytes_to_read)
-        self._stop()
+        try:
+            buffer[start:end] = self._read(bytes_to_read)
+        finally:
+            self._stop()
 
     def writeto(
         self,
@@ -188,10 +190,12 @@ class I2C(_I2CPrimitive):
         in_end = len(buffer_in) if in_end is None else in_end
         bytes_to_read = in_end - in_start
         self._start(address, 0)
-        self._send(buffer_out[out_start:out_end])
-        self._restart(address, 1)
-        buffer_in[in_start:in_end] = self._read(bytes_to_read)
-        self._stop()
+        try:
+            self._send(buffer_out[out_start:out_end])
+            self._restart(address, 1)
+            buffer_in[in_start:in_end] = self._read(bytes_to_read)
+        finally:
+            self._stop()
 
 
 class SPI(_SPIPrimitive):
