@@ -1,5 +1,6 @@
 """Hardware-independent tests for the HMC5883L sensor driver."""
 
+from threading import Event, Thread
 from unittest.mock import Mock, call
 
 import pytest
@@ -79,8 +80,8 @@ def test_configuration_setters(bus, setter, value, register, expected):
     ("raw_values", "expected"),
     [
         (
-            bytes([0x03, 0xE8, 0xFC, 0x18, 0x00, 0x00]),
-            [1000 / 230.0, -1000 / 230.0, 0.0],
+            bytes([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C]),
+            [1000 / 230.0, -1000 / 230.0, 300 / 230.0],
         ),
         (
             bytes([0x00, 0x00, 0x00, 0x01, 0xFF, 0xFF]),
@@ -105,6 +106,54 @@ def test_get_raw_reads_and_scales_signed_axis_values(bus, raw_values, expected):
 def test_get_raw_returns_false_for_incomplete_data(bus, monkeypatch, values):
     i2c, _ = bus
     sensor = connect(i2c)
-    monkeypatch.setattr(sensor, "getVals", lambda address, count: values)
+    get_vals = Mock(return_value=values)
+    monkeypatch.setattr(sensor, "getVals", get_vals)
 
     assert sensor.getRaw() is False
+    get_vals.assert_called_once_with(0x03, 6)
+
+
+def test_set_gain_waits_for_an_in_progress_read():
+    i2c = Mock()
+    read_started = Event()
+    release_read = Event()
+    gain_write_started = Event()
+    readings = []
+
+    def read_transaction(address, register, buffer):
+        read_started.set()
+        assert release_read.wait(timeout=2)
+        buffer[:] = bytes([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C])
+
+    i2c.writeto_then_readfrom.side_effect = read_transaction
+    sensor = connect(i2c)
+
+    def record_write(address, buffer):
+        if buffer[0] == sensor.CONFB:
+            gain_write_started.set()
+
+    i2c.writeto.side_effect = record_write
+
+    reader = Thread(target=lambda: readings.append(sensor.getRaw()))
+    reader.start()
+    assert read_started.wait(timeout=1)
+
+    def change_gain():
+        sensor.setGain(2)
+
+    changer = Thread(target=change_gain)
+    changer.start()
+
+    assert not gain_write_started.wait(timeout=0.05)
+
+    release_read.set()
+    reader.join(timeout=1)
+    changer.join(timeout=1)
+
+    assert not reader.is_alive()
+    assert not changer.is_alive()
+    assert readings == [
+        pytest.approx([1000 / 230.0, -1000 / 230.0, 300 / 230.0])
+    ]
+    assert gain_write_started.is_set()
+    assert sensor.gainValue == sensor.gain_choices.index(2)
