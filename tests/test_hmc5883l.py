@@ -144,15 +144,21 @@ def test_get_raw_recovers_bus_after_transaction_error(bus, failure):
 
 def test_set_gain_waits_for_an_in_progress_read():
     class ObservableLock:
-        """A real lock that exposes when the gain-changing thread tries to acquire it."""
+        """A real lock that reports when the gain thread encounters contention."""
 
         def __init__(self):
             self._lock = Lock()
-            self.gain_attempted = Event()
+            self.gain_contention_observed = Event()
+            self.gain_was_blocked = None
 
         def __enter__(self):
             if current_thread().name == "gain-changer":
-                self.gain_attempted.set()
+                acquired = self._lock.acquire(blocking=False)
+                self.gain_was_blocked = not acquired
+                self.gain_contention_observed.set()
+                if acquired:
+                    self._lock.release()
+
             self._lock.acquire()
             return self
 
@@ -186,13 +192,15 @@ def test_set_gain_waits_for_an_in_progress_read():
 
     changer = Thread(target=lambda: sensor.setGain(2), name="gain-changer")
     changer.start()
-    gain_attempted = sensor._gain_lock.gain_attempted.wait(timeout=1)
+    contention_observed = sensor._gain_lock.gain_contention_observed.wait(timeout=1)
+    gain_was_blocked = sensor._gain_lock.gain_was_blocked
     release_read.set()
 
     reader.join(timeout=1)
     changer.join(timeout=1)
 
-    assert gain_attempted
+    assert contention_observed
+    assert gain_was_blocked
     assert not reader.is_alive()
     assert not changer.is_alive()
     assert readings == [
