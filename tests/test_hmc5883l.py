@@ -105,7 +105,9 @@ def test_get_raw_reads_and_scales_signed_axis_values(bus, raw_values, expected):
     sensor = connect(i2c)
     device.reset_mock()
     # First discard the previous output, poll RDY, then read the new sample.
-    device.get_byte.side_effect = bytes(6) + bytes([0x01]) + bytes(6) + bytes([0x01]) + raw_values
+    device.get_byte.side_effect = (
+        bytes(6) + bytes([0x01]) + bytes(6) + bytes([0x01]) + raw_values
+    )
 
     assert sensor.getRaw() == pytest.approx(expected)
 

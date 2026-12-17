@@ -248,7 +248,16 @@ class _I2CPrimitive:
             if self._needs_reinit:
                 self._stop()
             else:
-                return self._restart(address, mode)
+                try:
+                    return self._restart(address, mode)
+                except Exception:
+                    try:
+                        self._stop()
+                    except Exception:
+                        logger.exception(
+                            "Failed to stop I2C after an unsuccessful repeated START"
+                        )
+                    raise
 
         self._transaction_lock.acquire()
         start_attempted = False
