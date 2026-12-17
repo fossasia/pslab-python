@@ -1,79 +1,110 @@
-"""Unit tests for the HMC5883L sensor driver."""
+"""Hardware-independent tests for the HMC5883L sensor driver."""
+
+from unittest.mock import Mock, call
 
 import pytest
 
-from pslab.bus import I2CSlave
-from pslab.external.HMC5883L import HMC5883L
+import pslab.protocol as CP
+from pslab.bus import busio
+from pslab.connection import ConnectionHandler
+from pslab.external.HMC5883L import connect
 
 
 @pytest.fixture
-def sensor(monkeypatch):
-    def fake_init(self, address, device=None):
-        self.address = address
-        self.writes = []
-        self.read_data = bytearray()
-
-    def fake_write(self, data, register_address=0):
-        self.writes.append((bytearray(data), register_address))
-
-    def fake_read(self, bytes_to_read, register_address=0):
-        assert bytes_to_read == 6
-        assert register_address == 0x03
-        return self.read_data
-
-    monkeypatch.setattr(I2CSlave, "__init__", fake_init)
-    monkeypatch.setattr(I2CSlave, "write", fake_write)
-    monkeypatch.setattr(I2CSlave, "read", fake_read)
-    return HMC5883L()
+def bus():
+    device = Mock(spec=ConnectionHandler)
+    device.get_ack.return_value = 1
+    i2c = busio.I2C(device)
+    device.reset_mock()
+    return i2c, device
 
 
-def test_initialization_uses_i2c_slave_api(sensor):
-    assert sensor.address == 0x1E
-    assert sensor.writes == [
-        (bytearray([0x18]), HMC5883L.CONFA),
-        (bytearray([0xE0]), HMC5883L.CONFB),
-        (bytearray([0x00]), HMC5883L.MODE),
+def write_calls(address, register, value):
+    return [
+        call.send_byte(CP.I2C_HEADER),
+        call.send_byte(CP.I2C_WRITE_BULK),
+        call.send_byte(address),
+        call.send_byte(2),
+        call.send_byte(register),
+        call.send_byte(value),
+        call.get_ack(),
     ]
 
 
-def test_custom_address_is_passed_to_i2c_slave(monkeypatch):
-    addresses = []
+def test_initialization_writes_configuration_registers(bus):
+    i2c, device = bus
 
-    def fake_init(self, address, device=None):
-        addresses.append(address)
+    sensor = connect(i2c)
 
-    monkeypatch.setattr(I2CSlave, "__init__", fake_init)
-    monkeypatch.setattr(I2CSlave, "write", lambda *args, **kwargs: None)
+    assert sensor.ADDRESS == 0x1E
+    assert device.mock_calls == (
+        write_calls(0x1E, 0x00, 0x18)
+        + write_calls(0x1E, 0x01, 0xE0)
+        + write_calls(0x1E, 0x02, 0x00)
+    )
 
-    HMC5883L(address=0x1D)
 
-    assert addresses == [0x1D]
+def test_custom_address_is_used_for_register_writes(bus):
+    i2c, device = bus
+
+    sensor = connect(i2c, address=0x1D)
+
+    assert sensor.ADDRESS == 0x1D
+    assert device.mock_calls == (
+        write_calls(0x1D, 0x00, 0x18)
+        + write_calls(0x1D, 0x01, 0xE0)
+        + write_calls(0x1D, 0x02, 0x00)
+    )
 
 
 @pytest.mark.parametrize(
     ("setter", "value", "register", "expected"),
     [
-        ("setSamplesToAverage", 4, HMC5883L.CONFA, 0x58),
-        ("setDataOutputRate", 15, HMC5883L.CONFA, 0x10),
-        ("setGain", 2, HMC5883L.CONFB, 0xC0),
+        ("setSamplesToAverage", 4, 0x00, 0x58),
+        ("setDataOutputRate", 15, 0x00, 0x10),
+        ("setGain", 2, 0x01, 0xC0),
     ],
 )
-def test_configuration_setters(sensor, setter, value, register, expected):
+def test_configuration_setters(bus, setter, value, register, expected):
+    i2c, device = bus
+    sensor = connect(i2c)
+    device.reset_mock()
+
     getattr(sensor, setter)(value)
 
-    assert sensor.writes[-1] == (bytearray([expected]), register)
+    assert device.mock_calls == write_calls(0x1E, register, expected)
 
 
-def test_get_raw_converts_signed_axis_values(sensor):
-    sensor.read_data = bytearray([0x03, 0xE8, 0xFC, 0x18, 0x00, 0x00])
+@pytest.mark.parametrize(
+    ("raw_values", "expected"),
+    [
+        (
+            bytes([0x03, 0xE8, 0xFC, 0x18, 0x00, 0x00]),
+            [1000 / 230.0, -1000 / 230.0, 0.0],
+        ),
+        (
+            bytes([0x00, 0x00, 0x00, 0x01, 0xFF, 0xFF]),
+            [0.0, 1 / 230.0, -1 / 230.0],
+        ),
+    ],
+)
+def test_get_raw_reads_and_scales_signed_axis_values(bus, raw_values, expected):
+    i2c, device = bus
+    sensor = connect(i2c)
+    device.reset_mock()
+    device.get_byte.side_effect = raw_values
 
-    assert sensor.getRaw() == pytest.approx(
-        [1000 / 230.0, -1000 / 230.0, 0.0]
-    )
+    assert sensor.getRaw() == pytest.approx(expected)
+
+    assert call.send_byte(CP.I2C_RESTART) in device.mock_calls
+    assert call.send_byte(CP.I2C_READ_MORE) in device.mock_calls
+    assert call.send_byte(CP.I2C_READ_END) in device.mock_calls
 
 
 @pytest.mark.parametrize("values", [bytearray(), bytearray([1, 2, 3])])
-def test_get_raw_returns_false_for_incomplete_data(sensor, values):
-    sensor.read_data = values
+def test_get_raw_returns_false_for_incomplete_data(bus, monkeypatch, values):
+    i2c, _ = bus
+    sensor = connect(i2c)
+    monkeypatch.setattr(sensor, "getVals", lambda address, count: values)
 
     assert sensor.getRaw() is False
