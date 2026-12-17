@@ -118,7 +118,7 @@ def test_get_raw_reads_and_scales_signed_axis_values(bus, raw_values, expected):
     pointers = [
         calls[index + 1].args[0]
         for index, item in enumerate(calls[:-1])
-        if item == call.send_byte(CP.I2C_SEND_BURST)
+        if item == call.send_byte(CP.I2C_SEND)
         and calls[index + 1].args
     ]
     assert pointers[:5] == [0x03, sensor.STATUS, 0x03, sensor.STATUS, 0x03]
@@ -376,13 +376,29 @@ def test_writeto_stop_false_can_be_finished_with_public_stop(bus):
     i2c.writeto(0x1E, bytes([0x03]), stop=False)
 
     assert i2c._mode == 0
-    assert not second_adapter._transaction_lock.acquire(blocking=False)
+    lock_attempts = []
+
+    def try_acquire_from_another_thread():
+        acquired = second_adapter._transaction_lock.acquire(blocking=False)
+        lock_attempts.append(acquired)
+        if acquired:
+            second_adapter._transaction_lock.release()
+
+    contender = Thread(target=try_acquire_from_another_thread)
+    contender.start()
+    contender.join(timeout=1)
+    assert not contender.is_alive()
+    assert lock_attempts == [False]
+
     i2c.stop()
 
     assert not i2c._running
     assert i2c._mode is None
-    assert second_adapter._transaction_lock.acquire(blocking=False)
-    second_adapter._transaction_lock.release()
+    contender = Thread(target=try_acquire_from_another_thread)
+    contender.start()
+    contender.join(timeout=1)
+    assert not contender.is_alive()
+    assert lock_attempts == [False, True]
 
 
 def test_writeto_rejects_address_nack_without_sending_data(bus):
