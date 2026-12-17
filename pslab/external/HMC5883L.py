@@ -1,7 +1,10 @@
 """HMC5883L three-axis magnetometer driver for the PSLab I2C bus."""
 
+from threading import Lock
+
+
 def connect(route, **args):
-    """Connect to an HMC5883L using a CircuitPython-compatible I2C bus."""
+    """Connect to an HMC5883L using an initialized busio.I2C bus."""
     return HMC5883L(route, **args)
 
 
@@ -48,6 +51,7 @@ class HMC5883L:
     def __init__(self, I2C, **args):
         self.I2C = I2C
         self.ADDRESS = args.get("address", self.ADDRESS)
+        self._gain_lock = Lock()
         self.name = "Magnetometer"
         self.init()
 
@@ -79,9 +83,13 @@ class HMC5883L:
         self.__writeCONFA__()
 
     def setGain(self, gain):
-        """Set the sensor gain using one of the supported gain values."""
-        self.gainValue = self.gain_choices.index(gain)
-        self.__writeCONFB__()
+        """Set the sensor gain without racing an in-progress sample read."""
+        gain_value = self.gain_choices.index(gain)
+        with self._gain_lock:
+            self.I2C.writeto(
+                self.ADDRESS, bytes([self.CONFB, gain_value << 5])
+            )
+            self.gainValue = gain_value
 
     def getVals(self, addr, numbytes):
         """Read consecutive bytes starting at the specified sensor register."""
@@ -93,12 +101,14 @@ class HMC5883L:
 
     def getRaw(self):
         """Return the signed, scaled X, Y, and Z magnetic field readings."""
-        values = self.getVals(0x03, 6)
-        if not values or len(values) != 6:
-            return False
+        with self._gain_lock:
+            values = self.getVals(0x03, 6)
+            if not values or len(values) != 6:
+                return False
 
-        scale = self.scaling[self.gainValue]
-        return [
-            int.from_bytes(values[index : index + 2], "big", signed=True) / scale
-            for index in (0, 2, 4)
-        ]
+            scale = self.scaling[self.gainValue]
+            return [
+                int.from_bytes(values[index : index + 2], "big", signed=True)
+                / scale
+                for index in (0, 2, 4)
+            ]
