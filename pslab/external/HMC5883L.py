@@ -107,8 +107,9 @@ class HMC5883L:
                 return False
 
             scale = self.scaling[self.gainValue]
+            # The HMC5883L register sequence is X, Z, Y.
             return [
                 int.from_bytes(values[index : index + 2], "big", signed=True)
                 / scale
-                for index in (0, 2, 4)
+                for index in (0, 4, 2)
             ]
