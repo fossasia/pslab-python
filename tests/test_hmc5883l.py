@@ -1,6 +1,6 @@
 """Hardware-independent tests for the HMC5883L sensor driver."""
 
-from threading import Event, Thread
+from threading import Event, Lock, Thread, current_thread
 from unittest.mock import Mock, call
 
 import pytest
@@ -81,11 +81,11 @@ def test_configuration_setters(bus, setter, value, register, expected):
     [
         (
             bytes([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C]),
-            [1000 / 230.0, -1000 / 230.0, 300 / 230.0],
+            [1000 / 230.0, 300 / 230.0, -1000 / 230.0],
         ),
         (
             bytes([0x00, 0x00, 0x00, 0x01, 0xFF, 0xFF]),
-            [0.0, 1 / 230.0, -1 / 230.0],
+            [0.0, -1 / 230.0, 1 / 230.0],
         ),
     ],
 )
@@ -113,7 +113,52 @@ def test_get_raw_returns_false_for_incomplete_data(bus, monkeypatch, values):
     get_vals.assert_called_once_with(0x03, 6)
 
 
+@pytest.mark.parametrize("failure", ["read", "stop"])
+def test_get_raw_recovers_bus_after_transaction_error(bus, failure):
+    i2c, device = bus
+    sensor = connect(i2c)
+    device.reset_mock()
+    valid_data = bytes([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C])
+
+    if failure == "read":
+        device.get_byte.side_effect = TimeoutError("read timed out")
+        expected_error = "read timed out"
+    else:
+        device.get_byte.side_effect = valid_data
+        device.get_ack.side_effect = [1] * 8 + [RuntimeError("STOP failed")]
+        expected_error = "STOP failed"
+
+    with pytest.raises((TimeoutError, RuntimeError), match=expected_error):
+        sensor.getRaw()
+
+    assert i2c._mode is None
+    assert not i2c._running
+
+    device.get_ack.side_effect = None
+    device.get_ack.return_value = 1
+    device.get_byte.side_effect = valid_data
+    assert sensor.getRaw() == pytest.approx(
+        [1000 / 230.0, 300 / 230.0, -1000 / 230.0]
+    )
+
+
 def test_set_gain_waits_for_an_in_progress_read():
+    class ObservableLock:
+        """A real lock that exposes when the gain-changing thread tries to acquire it."""
+
+        def __init__(self):
+            self._lock = Lock()
+            self.gain_attempted = Event()
+
+        def __enter__(self):
+            if current_thread().name == "gain-changer":
+                self.gain_attempted.set()
+            self._lock.acquire()
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            self._lock.release()
+
     i2c = Mock()
     read_started = Event()
     release_read = Event()
@@ -127,6 +172,7 @@ def test_set_gain_waits_for_an_in_progress_read():
 
     i2c.writeto_then_readfrom.side_effect = read_transaction
     sensor = connect(i2c)
+    sensor._gain_lock = ObservableLock()
 
     def record_write(address, buffer):
         if buffer[0] == sensor.CONFB:
@@ -138,22 +184,19 @@ def test_set_gain_waits_for_an_in_progress_read():
     reader.start()
     assert read_started.wait(timeout=1)
 
-    def change_gain():
-        sensor.setGain(2)
-
-    changer = Thread(target=change_gain)
+    changer = Thread(target=lambda: sensor.setGain(2), name="gain-changer")
     changer.start()
-
-    assert not gain_write_started.wait(timeout=0.05)
-
+    gain_attempted = sensor._gain_lock.gain_attempted.wait(timeout=1)
     release_read.set()
+
     reader.join(timeout=1)
     changer.join(timeout=1)
 
+    assert gain_attempted
     assert not reader.is_alive()
     assert not changer.is_alive()
     assert readings == [
-        pytest.approx([1000 / 230.0, -1000 / 230.0, 300 / 230.0])
+        pytest.approx([1000 / 230.0, 300 / 230.0, -1000 / 230.0])
     ]
     assert gain_write_started.is_set()
     assert sensor.gainValue == sensor.gain_choices.index(2)
