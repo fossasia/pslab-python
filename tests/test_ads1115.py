@@ -76,3 +76,22 @@ def test_register_read_can_retry_after_an_i2c_read_error():
 
     assert call(CP.I2C_STOP) in device.send_byte.call_args_list
     assert adc.readRegister(0x00) == 0x1234
+
+
+@pytest.mark.parametrize("address_replies", [(0x11,), (0x01, 0x11)])
+def test_register_read_fails_when_address_is_not_acknowledged(address_replies):
+    device = create_autospec(ConnectionHandler, instance=True)
+    device.get_ack.return_value = 0x01
+    adc = ADS1115(I2C(device=device))
+    device.send_byte.reset_mock()
+    device.get_ack.side_effect = [*address_replies, 0x01]
+
+    with pytest.raises(OSError, match="0x48 did not acknowledge"):
+        adc.readRegister(0x00)
+
+    device.get_byte.assert_not_called()
+    assert device.send_byte.call_args_list[-1] == call(CP.I2C_STOP)
+
+    device.get_ack.side_effect = None
+    device.get_byte.side_effect = [0x12, 0x34]
+    assert adc.readRegister(0x00) == 0x1234
