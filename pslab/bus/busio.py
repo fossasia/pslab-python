@@ -29,6 +29,7 @@ Get gyro reading from BNO055 using adafruit_bno055, board(just a wrapper for bus
 """
 
 import time
+from contextlib import suppress
 from enum import Enum
 from itertools import zip_longest
 from typing import List, Union, Optional
@@ -183,14 +184,36 @@ class I2C(_I2CPrimitive):
             Index to start writing at.
         in_end : int
             Index to write up to but not include. Defaults to length of `in_buffer`.
+
+        Raises
+        ------
+        OSError
+            The device did not acknowledge its address.
         """
         out_end = len(buffer_out) if out_end is None else out_end
         in_end = len(buffer_in) if in_end is None else in_end
         bytes_to_read = in_end - in_start
-        self._start(address, 0)
-        self._send(buffer_out[out_start:out_end])
-        self._restart(address, 1)
-        buffer_in[in_start:in_end] = self._read(bytes_to_read)
+        write_ackstat = self._start(address, 0)
+
+        try:
+            if write_ackstat & 1:
+                raise OSError(
+                    f"I2C device at 0x{address:02X} did not acknowledge write."
+                )
+
+            self._send(buffer_out[out_start:out_end])
+
+            if self._restart(address, 1) & 1:
+                raise OSError(
+                    f"I2C device at 0x{address:02X} did not acknowledge read."
+                )
+
+            buffer_in[in_start:in_end] = self._read(bytes_to_read)
+        except Exception:
+            with suppress(OSError, RuntimeError):
+                self._stop()
+            raise
+
         self._stop()
 
 
