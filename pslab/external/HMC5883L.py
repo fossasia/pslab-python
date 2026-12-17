@@ -18,7 +18,7 @@ class _HMC5883LState:
         self.data_output_rate = 6
         self.gain_value = 7
         self.gain_unknown = False
-        self.settle_until = 0.0
+        self.gain_sample_pending = True
 
 
 def _get_sensor_state(I2C, address):
@@ -86,20 +86,34 @@ class HMC5883L:
     def gainValue(self):
         return self._state.gain_value
 
-    def _conversion_period(self):
-        rate = self.dataOutputRate_choices[self.dataOutputRate]
-        # Allow a small margin beyond one full output interval so an in-flight
-        # conversion using the previous configuration cannot be returned.
-        return (1.0 / rate) + 0.005
-
     def _schedule_fresh_conversion(self):
-        self._state.settle_until = monotonic() + self._conversion_period()
+        """Mark output registers as potentially containing a previous sample."""
+        self._state.gain_sample_pending = True
 
     def _wait_for_fresh_conversion(self):
-        remaining = self._state.settle_until - monotonic()
-        if remaining > 0:
-            sleep(remaining)
-        self._state.settle_until = 0.0
+        """Discard stale output and wait for the sensor's data-ready flag."""
+        if not self._state.gain_sample_pending:
+            return
+
+        # Read all six data bytes to release any old or partially-read sample.
+        self.getVals(0x03, 6)
+
+        rate = self.dataOutputRate_choices[self.dataOutputRate]
+        timeout = max(0.1, (2.0 / rate) + 0.01)
+        deadline = monotonic() + timeout
+
+        while True:
+            status = self.getVals(self.STATUS, 1)
+            if status and status[0] & 0x01:
+                self._state.gain_sample_pending = False
+                return
+
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise TimeoutError(
+                    "HMC5883L did not report a fresh measurement after configuration"
+                )
+            sleep(min(0.001, remaining))
 
     def init(self):
         """Configure the sensor and enable continuous measurement mode."""
@@ -135,6 +149,7 @@ class HMC5883L:
         with self._gain_lock:
             self.__writeCONFA__(samples_to_average=sample_value)
             self._state.samples_to_average = sample_value
+            self._schedule_fresh_conversion()
 
     def setDataOutputRate(self, rate):
         """Set the sensor's data output rate in samples per second."""

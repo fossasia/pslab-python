@@ -136,12 +136,43 @@ class _I2CPrimitive:
             raise ValueError(e)
 
     def _recover(self):
-        """Reinitialize the controller after an ambiguous transaction failure."""
+        """Clear a stalled I2C bus and reinitialize the hardware controller."""
         if not self._needs_reinit:
             return
 
-        self._init()
-        self._configure(self._bus_state.frequency)
+        # A slave may be holding SDA while waiting for the rest of a byte.
+        # The firmware exposes one SCL pulse per command; I2C bus clear uses
+        # up to nine clocks to let the slave finish and release the data line.
+        for _ in range(9):
+            self._device.send_byte(CP.I2C_HEADER)
+            self._device.send_byte(CP.I2C_PULLDOWN_SCL)
+            self._device.send_int(5)
+            self._device.get_ack()
+
+        # Try to leave the external bus in the idle condition before resetting
+        # the peripheral itself.
+        self._device.send_byte(CP.I2C_HEADER)
+        self._device.send_byte(CP.I2C_STOP)
+        self._device.get_ack()
+
+        target_brg = self._get_i2c_brgval(self._bus_state.frequency)
+        if not self._MIN_BRGVAL <= target_brg <= self._MAX_BRGVAL:
+            raise RuntimeError("Cannot recover I2C bus with an invalid baud rate")
+
+        # I2C_INIT is a no-op when the baud rate is unchanged in firmware.
+        # Change it temporarily to force I2C_Initialize(), then restore the
+        # configured rate so the peripheral registers and pins are reset.
+        temporary_brg = (
+            target_brg + 1
+            if target_brg < self._MAX_BRGVAL
+            else target_brg - 1
+        )
+        for baud_rate in (temporary_brg, target_brg):
+            self._device.send_byte(CP.I2C_HEADER)
+            self._device.send_byte(CP.I2C_CONFIG)
+            self._device.send_int(baud_rate)
+            self._device.get_ack()
+
         self._running = False
         self._mode = None
         self._needs_reinit = False

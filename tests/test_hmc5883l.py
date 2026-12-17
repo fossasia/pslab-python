@@ -93,7 +93,8 @@ def test_get_raw_reads_and_scales_signed_axis_values(bus, raw_values, expected):
     i2c, device = bus
     sensor = connect(i2c)
     device.reset_mock()
-    device.get_byte.side_effect = raw_values
+    # First discard the previous output, poll RDY, then read the new sample.
+    device.get_byte.side_effect = bytes(6) + bytes([0x01]) + raw_values
 
     assert sensor.getRaw() == pytest.approx(expected)
 
@@ -116,6 +117,7 @@ def test_get_raw_reads_and_scales_signed_axis_values(bus, raw_values, expected):
 def test_get_raw_returns_false_for_incomplete_data(bus, monkeypatch, values):
     i2c, _ = bus
     sensor = connect(i2c)
+    sensor._state.gain_sample_pending = False
     get_vals = Mock(return_value=values)
     monkeypatch.setattr(sensor, "getVals", get_vals)
 
@@ -167,6 +169,7 @@ def test_get_raw_recovers_bus_after_transaction_error(bus, failure):
     device.reset_mock()
     valid_data = bytes([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C])
 
+    sensor._state.gain_sample_pending = False
     if failure == "read":
         device.get_byte.side_effect = TimeoutError("read timed out")
         expected_error = "read timed out"
@@ -195,14 +198,21 @@ def test_get_raw_recovers_bus_after_transaction_error(bus, failure):
         [1000 / 230.0, 300 / 230.0, -1000 / 230.0]
     )
     if failure == "stop":
-        assert call.send_byte(CP.I2C_INIT) in device.mock_calls
-        assert call.send_byte(CP.I2C_CONFIG) in device.mock_calls
+        assert device.mock_calls.count(call.send_byte(CP.I2C_PULLDOWN_SCL)) == 9
+        assert device.mock_calls.count(call.send_byte(CP.I2C_CONFIG)) == 2
+        assert device.send_int.call_args_list[:9] == [call(5)] * 9
+        target_brg = i2c._get_i2c_brgval(i2c._bus_state.frequency)
+        assert device.send_int.call_args_list[-2:] == [
+            call(target_brg + 1),
+            call(target_brg),
+        ]
 
 
 def test_read_error_is_preserved_when_stop_cleanup_also_fails(bus):
     i2c, device = bus
     sensor = connect(i2c)
     device.reset_mock()
+    sensor._state.gain_sample_pending = False
     device.get_byte.side_effect = TimeoutError("measurement read failed")
     _make_stop_ack_fail(device)
 
@@ -225,7 +235,11 @@ def test_failed_gain_write_is_reapplied_before_read(bus):
     device.reset_mock()
     device.get_ack.side_effect = None
     device.get_ack.return_value = 1
-    device.get_byte.side_effect = bytes([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C])
+    device.get_byte.side_effect = (
+        bytes(6)
+        + bytes([0x01])
+        + bytes([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C])
+    )
 
     assert sensor.getRaw() == pytest.approx(
         [1000 / 330.0, 300 / 330.0, -1000 / 330.0]
@@ -256,33 +270,48 @@ def test_sensor_wrappers_share_gain_state_for_same_bus_and_address(bus):
     assert first._gain_lock is second._gain_lock
     assert second.gainValue == first.gainValue
     device.reset_mock()
-    device.get_byte.side_effect = bytes([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C])
+    device.get_byte.side_effect = (
+        bytes(6)
+        + bytes([0x01])
+        + bytes([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C])
+    )
 
     assert second.getRaw() == pytest.approx(
         [1000 / 330.0, 300 / 330.0, -1000 / 330.0]
     )
 
 
-def test_get_raw_waits_for_a_fresh_conversion_after_gain_change(bus, monkeypatch):
-    i2c, device = bus
+def test_get_raw_discards_stale_sample_and_waits_for_rdy(bus, monkeypatch):
+    i2c, _ = bus
     sensor = connect(i2c)
-    clock = [100.0]
-    sleeps = []
-
-    def fake_sleep(delay):
-        sleeps.append(delay)
-        clock[0] += delay
-
-    monkeypatch.setattr("pslab.external.HMC5883L.monotonic", lambda: clock[0])
-    monkeypatch.setattr("pslab.external.HMC5883L.sleep", fake_sleep)
     sensor.setGain(2)
-    expected_delay = 1 / sensor.dataOutputRate_choices[sensor.dataOutputRate] + 0.005
-    device.get_byte.side_effect = bytes([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C])
+    sleeps = []
+    reads = [
+        bytearray(6),  # Discard output produced with the previous gain.
+        bytearray([0x00]),  # No new conversion is ready yet.
+        bytearray([0x01]),  # RDY bit is set for a fresh conversion.
+        bytearray([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C]),
+    ]
+    get_vals = Mock(side_effect=reads)
+    monkeypatch.setattr(sensor, "getVals", get_vals)
+    monkeypatch.setattr(
+        "pslab.external.HMC5883L.sleep",
+        lambda delay: sleeps.append(delay),
+    )
 
-    sensor.getRaw()
+    result = sensor.getRaw()
 
-    assert sleeps == pytest.approx([expected_delay])
-    assert sensor._state.settle_until == 0.0
+    assert result == pytest.approx(
+        [1000 / 330.0, 300 / 330.0, -1000 / 330.0]
+    )
+    assert get_vals.call_args_list == [
+        call(0x03, 6),
+        call(sensor.STATUS, 1),
+        call(sensor.STATUS, 1),
+        call(0x03, 6),
+    ]
+    assert sleeps == pytest.approx([0.001])
+    assert not sensor._state.gain_sample_pending
 
 
 def test_i2c_adapters_share_a_lock_for_the_same_connection(bus):
@@ -353,6 +382,7 @@ def test_set_gain_waits_for_an_in_progress_read():
     i2c.writeto_then_readfrom.side_effect = read_transaction
     sensor = connect(i2c)
     sensor._gain_lock = ObservableLock()
+    sensor._state.gain_sample_pending = False
 
     def record_write(address, buffer):
         if buffer[0] == sensor.CONFB:
