@@ -15,6 +15,12 @@ def connect(route, **args):
 
 
 class ADS1115:
+    """Read an ADS1115 over I2C or RadioLink.
+
+    Callers sharing a bus must serialize access, including the complete
+    configuration and read sequence for a conversion.
+    """
+
     ADDRESS = 0x48  # addr pin grounded. floating
 
     REG_POINTER_MASK = 0x3
@@ -120,13 +126,22 @@ class ADS1115:
         time.sleep(0.005)
 
     def readRegister(self, register):
+        read = getattr(self.I2C, "writeto_then_readfrom", None)
+        if read is None:
+            data = self.I2C.readBulk(self.ADDRESS, register, 2)
+            return (data[0] << 8) | data[1]
+
         data = bytearray(2)
-        self.I2C.writeto_then_readfrom(self.ADDRESS, bytes([register]), data)
+        read(self.ADDRESS, bytes([register]), data)
         return int.from_bytes(data, byteorder="big")
 
     def writeRegister(self, reg, value):
-        data = bytes([reg, (value >> 8) & 0xFF, value & 0xFF])
-        self.I2C.writeto(self.ADDRESS, data)
+        data = [reg, (value >> 8) & 0xFF, value & 0xFF]
+        write = getattr(self.I2C, "writeto", None)
+        if write is None:
+            self.I2C.writeBulk(self.ADDRESS, data)
+        else:
+            write(self.ADDRESS, bytes(data))
 
     def setGain(self, gain):
         '''

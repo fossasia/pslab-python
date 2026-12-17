@@ -29,6 +29,7 @@ Get gyro reading from BNO055 using adafruit_bno055, board(just a wrapper for bus
 """
 
 import time
+from contextlib import suppress
 from enum import Enum
 from itertools import zip_longest
 from typing import List, Union, Optional
@@ -188,9 +189,16 @@ class I2C(_I2CPrimitive):
         in_end = len(buffer_in) if in_end is None else in_end
         bytes_to_read = in_end - in_start
         self._start(address, 0)
-        self._send(buffer_out[out_start:out_end])
-        self._restart(address, 1)
-        buffer_in[in_start:in_end] = self._read(bytes_to_read)
+
+        try:
+            self._send(buffer_out[out_start:out_end])
+            self._restart(address, 1)
+            buffer_in[in_start:in_end] = self._read(bytes_to_read)
+        except Exception:
+            with suppress(OSError, RuntimeError):
+                self._stop()
+            raise
+
         self._stop()
 
 

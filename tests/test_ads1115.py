@@ -4,8 +4,11 @@ from unittest.mock import call, create_autospec, patch
 
 import pytest
 
+import pslab.protocol as CP
 from pslab.bus.busio import I2C
+from pslab.connection import ConnectionHandler
 from pslab.external.ADS1115 import ADS1115
+from pslab.peripherals import RadioLink
 
 
 @pytest.mark.parametrize(
@@ -45,3 +48,31 @@ def test_get_last_results_decodes_negative_full_scale():
 
     assert adc.getLastResults() == -4096
     bus.writeto_then_readfrom.assert_called_once_with(0x48, b"\x00", b"\x80\x00")
+
+
+def test_get_raw_preserves_radiolink_bulk_calls():
+    radio = create_autospec(RadioLink, instance=True)
+    radio.readBulk.return_value = [0xFF, 0x00]
+    adc = ADS1115(radio, address=0x49)
+    adc.setChannel("DIFF_23")
+
+    with patch("pslab.external.ADS1115.time.sleep"):
+        assert adc.getRaw() == [-32]
+
+    assert radio.mock_calls == [
+        call.writeBulk(0x49, [0x01, 0xB3, 0x83]),
+        call.readBulk(0x49, 0x00, 2),
+    ]
+
+
+def test_register_read_can_retry_after_an_i2c_read_error():
+    device = create_autospec(ConnectionHandler, instance=True)
+    device.get_ack.return_value = 1
+    device.get_byte.side_effect = [TimeoutError("read timed out"), 0x12, 0x34]
+    adc = ADS1115(I2C(device=device))
+
+    with pytest.raises(TimeoutError, match="read timed out"):
+        adc.readRegister(0x00)
+
+    assert call(CP.I2C_STOP) in device.send_byte.call_args_list
+    assert adc.readRegister(0x00) == 0x1234
