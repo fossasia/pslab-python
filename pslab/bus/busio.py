@@ -98,6 +98,9 @@ class I2C(_I2CPrimitive):
 
     def try_lock(self) -> bool:
         """Try to acquire the shared I2C transaction lock."""
+        is_owned = getattr(self._transaction_lock, "_is_owned", None)
+        if is_owned is not None and is_owned():
+            return False
         return self._transaction_lock.acquire(blocking=False)
 
     def unlock(self) -> None:
