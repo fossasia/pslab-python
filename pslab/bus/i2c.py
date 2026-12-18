@@ -45,6 +45,7 @@ class _I2CBusState:
         self.frequency = 125e3
         self.owner = None
         self.pending_responses = []
+        self.transport_needs_connect = False
 
 
 class _I2CPrimitive:
@@ -158,14 +159,25 @@ class _I2CPrimitive:
             self._needs_reinit = True
             raise
 
-    def _reset_transport(self):
-        """Reconnect the transport to discard an irretrievably incomplete response."""
-        self._device.disconnect()
+    def _ensure_transport_connected(self):
+        """Retry a failed reconnect before consuming pending response bytes."""
+        if not self._bus_state.transport_needs_connect:
+            return
+
         self._device.connect()
+        # A successful connection handshake establishes a fresh response stream.
         self._bus_state.pending_responses.clear()
+        self._bus_state.transport_needs_connect = False
         self._running = False
         self._mode = None
         self._needs_reinit = True
+
+    def _reset_transport(self):
+        """Reconnect the transport to discard an irretrievably incomplete response."""
+        self._bus_state.transport_needs_connect = True
+        self._needs_reinit = True
+        self._device.disconnect()
+        self._ensure_transport_connected()
 
     def _drain_pending_responses(self):
         """Consume late response bytes in order, reconnecting if a response is lost."""
@@ -186,6 +198,7 @@ class _I2CPrimitive:
 
     def _recover(self):
         """Clear a stalled I2C bus and reinitialize the hardware controller."""
+        self._ensure_transport_connected()
         if not self._needs_reinit:
             return
 

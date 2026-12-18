@@ -145,7 +145,7 @@ class I2C(_I2CPrimitive):
             buffer[start:end] = self._read(bytes_to_read)
         except BaseException as exc:
             operation_error = exc
-            if not isinstance(exc, Exception):
+            if started and not isinstance(exc, Exception):
                 self._needs_reinit = True
             raise
         finally:
@@ -200,7 +200,7 @@ class I2C(_I2CPrimitive):
                     started = False
         except BaseException as exc:
             operation_error = exc
-            if not isinstance(exc, Exception):
+            if started and not isinstance(exc, Exception):
                 self._needs_reinit = True
             raise
         finally:
@@ -258,7 +258,7 @@ class I2C(_I2CPrimitive):
             buffer_in[in_start:in_end] = self._read(bytes_to_read)
         except BaseException as exc:
             operation_error = exc
-            if not isinstance(exc, Exception):
+            if started and not isinstance(exc, Exception):
                 self._needs_reinit = True
             raise
         finally:

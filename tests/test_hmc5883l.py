@@ -105,7 +105,7 @@ def test_get_raw_reads_and_scales_signed_axis_values(bus, raw_values, expected):
     sensor = connect(i2c)
     device.reset_mock()
     # Return data only after the configuration-settling interval.
-    device.get_byte.side_effect = raw_values
+    device.get_byte.side_effect = bytes([0]) + raw_values
 
     assert sensor.getRaw() == pytest.approx(expected)
 
@@ -127,11 +127,14 @@ def test_get_raw_returns_false_for_incomplete_data(bus, monkeypatch, values):
     i2c, _ = bus
     sensor = connect(i2c)
     sensor._state.gain_sample_pending = False
-    get_vals = Mock(return_value=values)
+    get_vals = Mock(side_effect=[bytearray([0]), values])
     monkeypatch.setattr(sensor, "getVals", get_vals)
 
     assert sensor.getRaw() is False
-    get_vals.assert_called_once_with(0x03, 6)
+    assert get_vals.call_args_list == [
+        call(sensor.STATUS, 1),
+        call(0x03, 6),
+    ]
 
 
 def _make_stop_ack_fail(device):
@@ -177,7 +180,11 @@ def test_i2c_missing_data_byte_is_not_treated_as_zero(bus):
     sensor = connect(i2c)
     device.reset_mock()
     sensor._state.gain_sample_pending = False
-    device.get_byte.side_effect = TimeoutError("data byte timed out")
+    device.get_byte.side_effect = [
+        0,
+        TimeoutError("data byte timed out"),
+        TimeoutError("late data byte was lost"),
+    ]
 
     with pytest.raises(TimeoutError, match="data byte timed out"):
         sensor.getRaw()
@@ -217,10 +224,14 @@ def test_get_raw_recovers_bus_after_transaction_error(bus, failure):
 
     sensor._state.gain_sample_pending = False
     if failure == "read":
-        device.get_byte.side_effect = TimeoutError("read timed out")
+        device.get_byte.side_effect = [
+            0,
+            TimeoutError("read timed out"),
+            TimeoutError("late data byte was lost"),
+        ]
         expected_error = "read timed out"
     else:
-        device.get_byte.side_effect = valid_data
+        device.get_byte.side_effect = bytes([0]) + valid_data
         _make_stop_ack_fail(device)
         expected_error = "STOP failed"
 
@@ -237,7 +248,7 @@ def test_get_raw_recovers_bus_after_transaction_error(bus, failure):
     device.send_byte.side_effect = None
     device.get_ack.side_effect = None
     device.get_ack.return_value = 1
-    device.get_byte.side_effect = valid_data
+    device.get_byte.side_effect = bytes([0]) + valid_data
 
     assert sensor.getRaw() == pytest.approx(
         [1000 / 230.0, 300 / 230.0, -1000 / 230.0]
@@ -274,7 +285,7 @@ def test_late_stop_ack_is_drained_before_bus_recovery(bus):
 
     device.send_byte.side_effect = send_byte
     device.get_ack.side_effect = get_ack
-    device.get_byte.side_effect = valid_data
+    device.get_byte.side_effect = bytes([0]) + valid_data
 
     with pytest.raises(TimeoutError, match="STOP response arrived late"):
         sensor.getRaw()
@@ -284,7 +295,7 @@ def test_late_stop_ack_is_drained_before_bus_recovery(bus):
     device.send_byte.side_effect = None
     device.get_ack.side_effect = None
     device.get_ack.return_value = 1
-    device.get_byte.side_effect = valid_data
+    device.get_byte.side_effect = bytes([0]) + valid_data
     device.reset_mock()
 
     assert sensor.getRaw() == pytest.approx(
@@ -295,35 +306,34 @@ def test_late_stop_ack_is_drained_before_bus_recovery(bus):
     assert device.mock_calls.count(call.send_byte(CP.I2C_PULLDOWN_SCL)) == 9
 
 
-def test_lost_pending_ack_reconnects_before_bus_recovery(bus):
+def test_failed_transport_reconnect_is_retried_before_response_drain(bus):
     i2c, device = bus
     sensor = connect(i2c)
     device.reset_mock()
     sensor._state.gain_sample_pending = False
     i2c._bus_state.pending_responses.append("ack")
     i2c._needs_reinit = True
-    ack_calls = 0
+    device.get_ack.side_effect = [TimeoutError("late response was lost")] + [1] * 40
+    device.connect.side_effect = [OSError("serial port temporarily unavailable"), None]
 
-    def get_ack():
-        nonlocal ack_calls
-        ack_calls += 1
-        if ack_calls == 1:
-            raise TimeoutError("late response was lost")
-        return 1
+    with pytest.raises(OSError, match="temporarily unavailable"):
+        sensor.getRaw()
 
-    device.get_ack.side_effect = get_ack
-    device.get_byte.side_effect = bytes([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C])
+    assert i2c._bus_state.transport_needs_connect
+    assert i2c._bus_state.pending_responses == ["ack"]
+
+    device.reset_mock()
+    device.get_byte.side_effect = bytes([0]) + bytes(
+        [0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C]
+    )
 
     assert sensor.getRaw() == pytest.approx(
         [1000 / 230.0, 300 / 230.0, -1000 / 230.0]
     )
 
-    assert device.disconnect.called
-    assert device.connect.called
+    assert device.mock_calls[0] == call.connect()
+    assert not i2c._bus_state.transport_needs_connect
     assert i2c._bus_state.pending_responses == []
-    assert device.mock_calls.index(call.get_ack()) < device.mock_calls.index(
-        call.disconnect()
-    )
     assert device.mock_calls.count(call.send_byte(CP.I2C_PULLDOWN_SCL)) == 9
 
 
@@ -332,7 +342,11 @@ def test_read_error_is_preserved_when_stop_cleanup_also_fails(bus):
     sensor = connect(i2c)
     device.reset_mock()
     sensor._state.gain_sample_pending = False
-    device.get_byte.side_effect = TimeoutError("measurement read failed")
+    device.get_byte.side_effect = [
+        0,
+        TimeoutError("measurement read failed"),
+        TimeoutError("late data byte was lost"),
+    ]
     _make_stop_ack_fail(device)
 
     with pytest.raises(TimeoutError, match="measurement read failed"):
@@ -354,7 +368,9 @@ def test_failed_gain_write_is_reapplied_before_read(bus):
     device.reset_mock()
     device.get_ack.side_effect = None
     device.get_ack.return_value = 1
-    device.get_byte.side_effect = bytes([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C])
+    device.get_byte.side_effect = bytes([0]) + bytes(
+        [0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C]
+    )
 
     assert sensor.getRaw() == pytest.approx(
         [1000 / 330.0, 300 / 330.0, -1000 / 330.0]
@@ -378,7 +394,9 @@ def test_sensor_wrappers_share_gain_state_for_same_bus_and_address(bus):
     assert first._gain_lock is second._gain_lock
     assert second.gainValue == first.gainValue
     device.reset_mock()
-    device.get_byte.side_effect = bytes([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C])
+    device.get_byte.side_effect = bytes([0]) + bytes(
+        [0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C]
+    )
 
     assert second.getRaw() == pytest.approx(
         [1000 / 330.0, 300 / 330.0, -1000 / 330.0]
@@ -389,23 +407,90 @@ def test_get_raw_waits_for_gain_settling_interval(bus, monkeypatch):
     i2c, _ = bus
     sensor = connect(i2c)
     sensor.setGain(2)
-    sleeps = []
-    reads = [bytearray([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C])]
-    get_vals = Mock(side_effect=reads)
-    monkeypatch.setattr(sensor, "getVals", get_vals)
-    monkeypatch.setattr(
-        "pslab.external.HMC5883L.sleep",
-        lambda delay: sleeps.append(delay),
+    events = []
+    reads = iter(
+        [
+            bytearray([0]),  # STATUS.LOCK is clear.
+            bytearray([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C]),
+        ]
     )
+
+    def record_read(address, count):
+        events.append(("read", address, count))
+        return next(reads)
+
+    def record_sleep(delay):
+        events.append(("sleep", delay))
+
+    get_vals = Mock(side_effect=record_read)
+    monkeypatch.setattr(sensor, "getVals", get_vals)
+    monkeypatch.setattr("pslab.external.HMC5883L.sleep", record_sleep)
 
     result = sensor.getRaw()
 
     assert result == pytest.approx(
         [1000 / 330.0, 300 / 330.0, -1000 / 330.0]
     )
-    assert get_vals.call_args_list == [call(0x03, 6)]
-    assert sleeps == pytest.approx([3 / 75])
+    assert get_vals.call_args_list == [
+        call(sensor.STATUS, 1),
+        call(0x03, 6),
+    ]
+    assert events == [
+        ("read", sensor.STATUS, 1),
+        ("sleep", 3 / 75),
+        ("read", 0x03, 6),
+    ]
+    assert events.index(("sleep", 3 / 75)) < events.index(("read", 0x03, 6))
     assert not sensor._state.gain_sample_pending
+
+
+def test_get_raw_drains_locked_output_registers_before_settling(bus, monkeypatch):
+    i2c, _ = bus
+    sensor = connect(i2c)
+    sensor.setGain(2)
+    events = []
+    reads = iter(
+        [
+            bytearray([sensor.STATUS_LOCK]),  # Partial read left LOCK set.
+            bytearray(6),  # Drain all six output registers.
+            bytearray([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C]),
+        ]
+    )
+
+    def record_read(address, count):
+        events.append(("read", address, count))
+        return next(reads)
+
+    def record_sleep(delay):
+        events.append(("sleep", delay))
+
+    get_vals = Mock(side_effect=record_read)
+    monkeypatch.setattr(sensor, "getVals", get_vals)
+    monkeypatch.setattr("pslab.external.HMC5883L.sleep", record_sleep)
+
+    assert sensor.getRaw() == pytest.approx(
+        [1000 / 330.0, 300 / 330.0, -1000 / 330.0]
+    )
+    assert get_vals.call_args_list == [
+        call(sensor.STATUS, 1),
+        call(0x03, 6),
+        call(0x03, 6),
+    ]
+    assert events == [
+        ("read", sensor.STATUS, 1),
+        ("read", 0x03, 6),
+        ("sleep", 3 / 75),
+        ("read", 0x03, 6),
+    ]
+
+
+def test_get_vals_zero_bytes_returns_without_starting_i2c_transfer(bus):
+    i2c, device = bus
+    sensor = connect(i2c)
+    device.reset_mock()
+
+    assert sensor.getVals(0x03, 0) == bytearray()
+    assert device.mock_calls == []
 
 
 def test_writeto_stop_false_can_be_finished_with_public_stop(bus):
@@ -452,6 +537,17 @@ def test_writeto_rejects_address_nack_without_sending_data(bus):
     assert call.send_byte(CP.I2C_STOP) in device.mock_calls
     assert not i2c._running
     assert i2c._mode is None
+
+
+def test_interrupted_i2c_waiter_does_not_mark_bus_for_recovery(bus, monkeypatch):
+    i2c, _ = bus
+    i2c._needs_reinit = False
+    monkeypatch.setattr(i2c, "_start", Mock(side_effect=KeyboardInterrupt))
+
+    with pytest.raises(KeyboardInterrupt):
+        i2c.readfrom_into(0x1E, bytearray(1))
+
+    assert not i2c._needs_reinit
 
 
 def test_keyboard_interrupt_during_i2c_write_releases_shared_lock(bus):

@@ -53,6 +53,7 @@ class HMC5883L:
     CONFB = 0x01
     MODE = 0x02
     STATUS = 0x09
+    STATUS_LOCK = 0x02
 
     samplesToAverage_choices = [1, 2, 4, 8]
     dataOutputRate_choices = [0.75, 1.5, 3, 7.5, 15, 30, 75]
@@ -192,6 +193,9 @@ class HMC5883L:
     def getVals(self, addr, numbytes):
         """Read consecutive bytes starting at the specified sensor register."""
         values = bytearray(numbytes)
+        if numbytes == 0:
+            return values
+
         self.I2C.writeto_then_readfrom(
             self.ADDRESS, bytes([addr]), values
         )
@@ -201,6 +205,9 @@ class HMC5883L:
         """Return the signed, scaled X, Y, and Z magnetic field readings."""
         with self._bus_lock(), self._gain_lock:
             self._ensure_configuration()
+            status = self.getVals(self.STATUS, 1)
+            if status and status[0] & self.STATUS_LOCK:
+                self.getVals(0x03, 6)
             self._wait_for_fresh_conversion()
             values = self.getVals(0x03, 6)
             if not values or len(values) != 6:
