@@ -539,6 +539,23 @@ def test_writeto_rejects_address_nack_without_sending_data(bus):
     assert i2c._mode is None
 
 
+def test_keyboard_interrupt_during_repeated_start_marks_bus_for_recovery(bus):
+    i2c, device = bus
+    i2c._start(0x1E, 0)
+
+    def interrupt_on_restart(value):
+        if value == CP.I2C_RESTART:
+            raise KeyboardInterrupt
+
+    device.send_byte.side_effect = interrupt_on_restart
+    with pytest.raises(KeyboardInterrupt):
+        i2c._restart(0x1E, 1)
+
+    assert i2c._needs_reinit
+    device.send_byte.side_effect = None
+    i2c._stop()
+
+
 def test_interrupted_i2c_waiter_does_not_mark_bus_for_recovery(bus, monkeypatch):
     i2c, _ = bus
     i2c._needs_reinit = False

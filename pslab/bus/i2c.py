@@ -350,10 +350,14 @@ class _I2CPrimitive:
         ackstat : int
             ACK (0) or NACK (1) from addressed peripheral.
         """
-        self._device.send_byte(CP.I2C_HEADER)
-        self._device.send_byte(CP.I2C_RESTART)
-        self._device.send_byte((address << 1) | mode)
-        response = self._get_ack()
+        try:
+            self._device.send_byte(CP.I2C_HEADER)
+            self._device.send_byte(CP.I2C_RESTART)
+            self._device.send_byte((address << 1) | mode)
+            response = self._get_ack()
+        except BaseException:
+            self._needs_reinit = True
+            raise
         ackstat = response >> 4
         self._running = True
         self._mode = mode
