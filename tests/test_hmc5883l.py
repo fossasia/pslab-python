@@ -643,7 +643,10 @@ def test_set_gain_waits_for_an_in_progress_read():
     def read_transaction(address, register, buffer):
         read_started.set()
         assert release_read.wait(timeout=2)
-        buffer[:] = bytes([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C])
+        if register == sensor.STATUS:
+            buffer[:] = bytes([0])
+        else:
+            buffer[:] = bytes([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C])
 
     i2c.writeto_then_readfrom.side_effect = read_transaction
     sensor = connect(i2c)
