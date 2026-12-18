@@ -150,12 +150,19 @@ class _I2CPrimitive:
         secondary = CP.I2C_START if not self._running else CP.I2C_RESTART
         self._device.send_byte(secondary)
         self._device.send_byte((address << 1) | mode)
-        response = self._device.get_ack()
-        ackstat = response >> 4
+        # START has been sent even if its acknowledgment never arrives.
         self._running = True
         self._mode = mode
+        try:
+            response = self._device.get_ack()
+        except BaseException as start_error:
+            try:
+                self._stop()
+            except Exception as stop_error:
+                raise start_error from stop_error
+            raise
 
-        return ackstat
+        return response >> 4
 
     def _restart(self, address: int, mode: int) -> int:
         """Send repeated start.

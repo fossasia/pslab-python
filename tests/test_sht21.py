@@ -112,7 +112,16 @@ def test_bad_checksum_does_not_prevent_next_measurement(bus, parameter):
 
 
 @pytest.mark.parametrize(
-    "failure", ["read", "read_ack", "stop", "read_and_stop", "nack"]
+    "failure",
+    [
+        "read",
+        "read_ack",
+        "stop",
+        "read_and_stop",
+        "nack",
+        "start_ack",
+        "start_and_stop",
+    ],
 )
 def test_failed_transfer_releases_bus(bus, failure):
     i2c, device, _ = bus
@@ -129,12 +138,14 @@ def test_failed_transfer_releases_bus(bus, failure):
         "stop": [1, 1, 1, 1, 1, stop_error],
         "read_and_stop": [1, 1, stop_error],
         "nack": [1, 0x11, 1],
+        "start_ack": [1, read_error, 1],
+        "start_and_stop": [1, read_error, stop_error],
     }[failure]
 
     with pytest.raises(OSError) as caught:
         sensor.getRaw()
 
-    if failure in ("read", "read_ack", "read_and_stop"):
+    if failure in ("read", "read_ack", "read_and_stop", "start_ack", "start_and_stop"):
         assert caught.value is read_error
     elif failure == "stop":
         assert caught.value is stop_error
@@ -152,3 +163,17 @@ def test_failed_transfer_releases_bus(bus, failure):
     device.get_ack.side_effect = None
     device.get_byte.side_effect = [0x80, 0x00, 0x23]
     assert sensor.getRaw() == pytest.approx([41.01])
+
+
+@pytest.mark.parametrize("mode", [0, 1])
+def test_read_preserves_active_transaction(bus, mode):
+    i2c, device, _ = bus
+    i2c._start(0x40, mode)
+    device.reset_mock()
+
+    with pytest.raises(RuntimeError, match="already active"):
+        i2c.readfrom_into(0x40, bytearray(3))
+
+    assert device.mock_calls == []
+    assert i2c._running
+    assert i2c._mode == mode
