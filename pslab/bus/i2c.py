@@ -150,12 +150,19 @@ class _I2CPrimitive:
         secondary = CP.I2C_START if not self._running else CP.I2C_RESTART
         self._device.send_byte(secondary)
         self._device.send_byte((address << 1) | mode)
-        response = self._device.get_ack()
-        ackstat = response >> 4
+        # START has been sent even if its acknowledgment never arrives.
         self._running = True
         self._mode = mode
+        try:
+            response = self._device.get_ack()
+        except BaseException as start_error:
+            try:
+                self._stop()
+            except Exception as stop_error:
+                raise start_error from stop_error
+            raise
 
-        return ackstat
+        return response >> 4
 
     def _restart(self, address: int, mode: int) -> int:
         """Send repeated start.
@@ -188,11 +195,14 @@ class _I2CPrimitive:
     def _stop(self):
         """Stop I2C transfer."""
         if self._running or self._mode:
-            self._device.send_byte(CP.I2C_HEADER)
-            self._device.send_byte(CP.I2C_STOP)
-            self._device.get_ack()
-            self._running = False
-            self._mode = None
+            try:
+                self._device.send_byte(CP.I2C_HEADER)
+                self._device.send_byte(CP.I2C_STOP)
+                self._device.get_ack()
+            finally:
+                # A failed STOP must not leave subsequent transactions blocked.
+                self._running = False
+                self._mode = None
 
     def _wait(self):
         """Wait for I2C."""

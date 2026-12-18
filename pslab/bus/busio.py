@@ -118,9 +118,22 @@ class I2C(_I2CPrimitive):
         """
         end = len(buffer) if end is None else end
         bytes_to_read = end - start
-        self._start(address, 1)
-        buffer[start:end] = self._read(bytes_to_read)
-        self._stop()
+        ackstat = self._start(address, 1)
+        try:
+            if ackstat:
+                raise OSError(
+                    f"I2C device at 0x{address:02X} did not acknowledge read."
+                )
+            buffer[start:end] = self._read(bytes_to_read)
+        except BaseException as read_error:
+            try:
+                self._stop()
+            except Exception as stop_error:
+                # Preserve the transfer error if cleanup fails as well.
+                raise read_error from stop_error
+            raise
+        else:
+            self._stop()
 
     def writeto(
         self,
