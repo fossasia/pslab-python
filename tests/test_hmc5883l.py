@@ -421,6 +421,19 @@ def test_get_raw_waits_for_gain_settling_interval(bus, monkeypatch):
 
     def record_sleep(delay):
         events.append(("sleep", delay))
+        acquired = []
+
+        def try_acquire_bus():
+            locked = i2c._transaction_lock.acquire(blocking=False)
+            acquired.append(locked)
+            if locked:
+                i2c._transaction_lock.release()
+
+        contender = Thread(target=try_acquire_bus)
+        contender.start()
+        contender.join(timeout=1)
+        assert not contender.is_alive()
+        assert acquired == [True]
 
     get_vals = Mock(side_effect=record_read)
     monkeypatch.setattr(sensor, "getVals", get_vals)
@@ -709,3 +722,127 @@ def test_set_gain_waits_for_an_in_progress_read():
     ]
     assert gain_write_started.is_set()
     assert sensor.gainValue == sensor.gain_choices.index(2)
+
+
+
+@pytest.mark.parametrize(
+    ("setter", "value", "cache_name", "unknown_name"),
+    [
+        ("setSamplesToAverage", 4, "samples_to_average", "configuration_unknown"),
+        ("setDataOutputRate", 15, "data_output_rate", "configuration_unknown"),
+        ("setGain", 2, "gain_value", "gain_unknown"),
+    ],
+)
+def test_configuration_is_marked_unknown_before_cache_update(
+    bus, setter, value, cache_name, unknown_name
+):
+    i2c, _ = bus
+    sensor = connect(i2c)
+    state = sensor._state
+
+    class InterruptOnCacheUpdate:
+        def __init__(self, wrapped):
+            object.__setattr__(self, "_wrapped", wrapped)
+
+        def __getattr__(self, name):
+            return getattr(self._wrapped, name)
+
+        def __setattr__(self, name, new_value):
+            if name == cache_name:
+                assert getattr(self._wrapped, unknown_name)
+                raise KeyboardInterrupt
+            setattr(self._wrapped, name, new_value)
+
+    sensor._state = InterruptOnCacheUpdate(state)
+    sensor._gain_lock = state.lock
+
+    with pytest.raises(KeyboardInterrupt):
+        getattr(sensor, setter)(value)
+
+    assert getattr(state, unknown_name)
+
+
+def test_rate_change_from_slow_to_fast_waits_for_old_conversion(bus, monkeypatch):
+    i2c, _ = bus
+    sensor = connect(i2c)
+    sensor._state.gain_conversion_pending = False
+    sensor.setDataOutputRate(0.75)
+    sensor.setDataOutputRate(75)
+    delays = []
+    reads = iter(
+        [
+            bytearray([0]),
+            bytearray([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C]),
+        ]
+    )
+    monkeypatch.setattr(sensor, "getVals", Mock(side_effect=lambda *_: next(reads)))
+    monkeypatch.setattr(
+        "pslab.external.HMC5883L.sleep", lambda delay: delays.append(delay)
+    )
+
+    assert sensor.getRaw() == pytest.approx(
+        [1000 / 230.0, 300 / 230.0, -1000 / 230.0]
+    )
+    assert delays == pytest.approx([2 / 0.75])
+
+
+def test_rate_change_during_wait_restarts_with_updated_generation(bus, monkeypatch):
+    i2c, _ = bus
+    sensor = connect(i2c)
+    sensor._state.gain_conversion_pending = False
+    sensor.setDataOutputRate(0.75)
+    delays = []
+    reads = iter(
+        [
+            bytearray([0]),
+            bytearray([0]),
+            bytearray([0x03, 0xE8, 0xFC, 0x18, 0x01, 0x2C]),
+        ]
+    )
+
+    def record_sleep(delay):
+        delays.append(delay)
+        if len(delays) == 1:
+            sensor.setDataOutputRate(75)
+
+    monkeypatch.setattr(sensor, "getVals", Mock(side_effect=lambda *_: next(reads)))
+    monkeypatch.setattr("pslab.external.HMC5883L.sleep", record_sleep)
+
+    assert sensor.getRaw() == pytest.approx(
+        [1000 / 230.0, 300 / 230.0, -1000 / 230.0]
+    )
+    assert delays == pytest.approx([2 / 0.75, 2 / 0.75])
+
+
+def test_bulk_write_interrupt_resets_transport_and_marks_bus_for_recovery(bus):
+    i2c, device = bus
+    sent = []
+
+    def interrupt_after_first_payload_byte(value):
+        sent.append(value)
+        if len(sent) == 5:
+            raise KeyboardInterrupt
+
+    device.send_byte.side_effect = interrupt_after_first_payload_byte
+
+    with pytest.raises(KeyboardInterrupt):
+        i2c._write_bulk(0x1E, bytearray([0x03, 0x01]))
+
+    assert sent[-1] == 0x03
+    assert device.disconnect.called
+    assert device.connect.called
+    assert i2c._needs_reinit
+    assert not i2c._bus_state.transport_needs_connect
+
+
+def test_bulk_read_short_response_resets_transport(bus):
+    i2c, device = bus
+    device.read.return_value = b"\x01"
+
+    with pytest.raises(TimeoutError, match="bulk I2C read"):
+        i2c._read_bulk(0x1E, 2)
+
+    assert device.disconnect.called
+    assert device.connect.called
+    assert i2c._needs_reinit
+    assert not i2c._bus_state.transport_needs_connect

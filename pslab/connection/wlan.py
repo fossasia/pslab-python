@@ -84,6 +84,11 @@ class WLANHandler(ConnectionHandler):
 
         while remaining > 0:
             chunk = self._sock.recv(min(remaining, buf_size))
+            if not chunk:
+                raise ConnectionError(
+                    f"WLAN connection closed while reading {numbytes} bytes "
+                    f"from PSLab; received {len(received)} bytes."
+                )
             received += chunk
             remaining -= len(chunk)
 

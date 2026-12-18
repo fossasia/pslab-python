@@ -179,6 +179,15 @@ class _I2CPrimitive:
         self._device.disconnect()
         self._ensure_transport_connected()
 
+    def _recover_after_bulk_error(self):
+        """Reset the byte stream after an interrupted bulk transfer."""
+        self._needs_reinit = True
+        try:
+            self._reset_transport()
+        except BaseException:
+            # Preserve the transfer exception; the next operation retries connect.
+            logger.exception("Failed to reset transport after a bulk I2C error")
+
     def _drain_pending_responses(self):
         """Consume late response bytes in order, reconnecting if a response is lost."""
         while self._bus_state.pending_responses:
@@ -501,15 +510,19 @@ class _I2CPrimitive:
         """Write data to an I2C slave as one atomic bus transaction."""
         with self._transaction_lock:
             self._recover()
-            self._device.send_byte(CP.I2C_HEADER)
-            self._device.send_byte(CP.I2C_WRITE_BULK)
-            self._device.send_byte(address)
-            self._device.send_byte(len(bytes_to_write))
+            try:
+                self._device.send_byte(CP.I2C_HEADER)
+                self._device.send_byte(CP.I2C_WRITE_BULK)
+                self._device.send_byte(address)
+                self._device.send_byte(len(bytes_to_write))
 
-            for byte in bytes_to_write:
-                self._device.send_byte(byte)
+                for byte in bytes_to_write:
+                    self._device.send_byte(byte)
 
-            self._get_ack()
+                self._get_ack()
+            except BaseException:
+                self._recover_after_bulk_error()
+                raise
 
     def _read_more(self) -> int:
         """Read data from I2C then send ACK.
@@ -584,15 +597,20 @@ class _I2CPrimitive:
         """Read data from an I2C device as one atomic bus transaction."""
         with self._transaction_lock:
             self._recover()
-            self._device.send_byte(CP.I2C_HEADER)
-            self._device.send_byte(CP.I2C_READ_BULK)
-            self._device.send_byte(address)
-            self._device.send_byte(register_address)
-            self._device.send_byte(bytes_to_read)
-            data = self._device.read(bytes_to_read)
-            self._get_ack()
-
-            return bytearray(data)
+            try:
+                self._device.send_byte(CP.I2C_HEADER)
+                self._device.send_byte(CP.I2C_READ_BULK)
+                self._device.send_byte(address)
+                self._device.send_byte(register_address)
+                self._device.send_byte(bytes_to_read)
+                data = self._device.read(bytes_to_read)
+                if len(data) != bytes_to_read:
+                    raise TimeoutError("Timed out during a bulk I2C read.")
+                self._get_ack()
+                return bytearray(data)
+            except BaseException:
+                self._recover_after_bulk_error()
+                raise
 
 
 class I2CMaster(_I2CPrimitive):

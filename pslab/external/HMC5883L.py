@@ -24,6 +24,8 @@ class _HMC5883LState:
         self.configuration_unknown = False
         self.gain_sample_pending = True
         self.gain_conversion_pending = True
+        self.generation = 0
+        self.pending_conversion_interval = 0.0
 
 
 def _get_sensor_state(I2C, address):
@@ -97,24 +99,36 @@ class HMC5883L:
         """Return the bus lock, or a no-op context for lightweight test doubles."""
         return self.I2C.__dict__.get("_transaction_lock") or nullcontext()
 
-    def _schedule_fresh_conversion(self, *, gain_changed=False):
-        """Mark output registers as potentially containing a previous sample."""
+    def _schedule_fresh_conversion(
+        self, *, gain_changed=False, previous_rate=None, new_rate=None
+    ):
+        """Mark output registers stale and retain the slowest relevant rate."""
+        rates = [self.dataOutputRate_choices[self.dataOutputRate]]
+        if previous_rate is not None:
+            rates.append(previous_rate)
+        if new_rate is not None:
+            rates.append(new_rate)
+
+        interval = max(1 / rate for rate in rates)
+        if self._state.gain_sample_pending:
+            interval = max(self._state.pending_conversion_interval, interval)
+
+        self._state.pending_conversion_interval = interval
         self._state.gain_sample_pending = True
         if gain_changed:
             self._state.gain_conversion_pending = True
+        self._state.generation += 1
 
-    def _wait_for_fresh_conversion(self):
-        """Wait long enough that no pre-change sample can be returned."""
-        if not self._state.gain_sample_pending:
-            return
-
-        rate = self.dataOutputRate_choices[self.dataOutputRate]
+    def _fresh_conversion_delay(self):
+        """Return a settling delay that covers all pending conversion rates."""
         # The first set after a gain change uses the previous gain.
         # Other configuration writes need 2/fDO for the first new data set.
         periods = 3 if self._state.gain_conversion_pending else 2
-        sleep(periods / rate)
-        self._state.gain_conversion_pending = False
-        self._state.gain_sample_pending = False
+        interval = self._state.pending_conversion_interval
+        if not interval:
+            rate = self.dataOutputRate_choices[self.dataOutputRate]
+            interval = 1 / rate
+        return periods * interval
 
     def init(self):
         """Configure the sensor and enable continuous measurement mode."""
@@ -151,18 +165,18 @@ class HMC5883L:
         self.__writeCONFA__()
         self.__writeCONFB__()
         self.I2C.writeto(self.ADDRESS, bytes([self.MODE, 0x00]))
+        self._schedule_fresh_conversion(gain_changed=True)
         self._state.configuration_unknown = False
         self._state.gain_unknown = False
-        self._schedule_fresh_conversion(gain_changed=True)
 
     def setSamplesToAverage(self, num):
         """Set the number of samples averaged for each measurement."""
         sample_value = self.samplesToAverage_choices.index(num)
         with self._bus_lock(), self._gain_lock:
             self._ensure_configuration()
-            self._state.samples_to_average = sample_value
             self._state.configuration_unknown = True
             self._schedule_fresh_conversion()
+            self._state.samples_to_average = sample_value
             self.__writeCONFA__()
             self._state.configuration_unknown = False
 
@@ -171,9 +185,13 @@ class HMC5883L:
         rate_value = self.dataOutputRate_choices.index(rate)
         with self._bus_lock(), self._gain_lock:
             self._ensure_configuration()
-            self._state.data_output_rate = rate_value
+            previous_rate = self.dataOutputRate_choices[self.dataOutputRate]
             self._state.configuration_unknown = True
-            self._schedule_fresh_conversion()
+            self._schedule_fresh_conversion(
+                previous_rate=previous_rate,
+                new_rate=self.dataOutputRate_choices[rate_value],
+            )
+            self._state.data_output_rate = rate_value
             self.__writeCONFA__()
             self._state.configuration_unknown = False
 
@@ -182,10 +200,10 @@ class HMC5883L:
         gain_value = self.gain_choices.index(gain)
         with self._bus_lock(), self._gain_lock:
             self._ensure_configuration()
-            self._state.gain_value = gain_value
             self._state.configuration_unknown = True
             self._state.gain_unknown = True
             self._schedule_fresh_conversion(gain_changed=True)
+            self._state.gain_value = gain_value
             self.__writeCONFB__()
             self._state.configuration_unknown = False
             self._state.gain_unknown = False
@@ -203,20 +221,51 @@ class HMC5883L:
 
     def getRaw(self):
         """Return the signed, scaled X, Y, and Z magnetic field readings."""
-        with self._bus_lock(), self._gain_lock:
-            self._ensure_configuration()
-            status = self.getVals(self.STATUS, 1)
-            if status and status[0] & self.STATUS_LOCK:
-                self.getVals(0x03, 6)
-            self._wait_for_fresh_conversion()
-            values = self.getVals(0x03, 6)
-            if not values or len(values) != 6:
-                return False
+        while True:
+            with self._bus_lock(), self._gain_lock:
+                self._ensure_configuration()
+                status = self.getVals(self.STATUS, 1)
+                if status and status[0] & self.STATUS_LOCK:
+                    self.getVals(0x03, 6)
 
-            scale = self.scaling[self._state.gain_value]
-            # The HMC5883L register sequence is X, Z, Y.
-            return [
-                int.from_bytes(values[index : index + 2], "big", signed=True)
-                / scale
-                for index in (0, 4, 2)
-            ]
+                if not self._state.gain_sample_pending:
+                    values = self.getVals(0x03, 6)
+                    if not values or len(values) != 6:
+                        return False
+                    scale = self.scaling[self._state.gain_value]
+                    return [
+                        int.from_bytes(
+                            values[index : index + 2], "big", signed=True
+                        )
+                        / scale
+                        for index in (0, 4, 2)
+                    ]
+
+                generation = self._state.generation
+                delay = self._fresh_conversion_delay()
+
+            # Do not block other I2C clients or configuration setters while
+            # the sensor completes its next conversion.
+            sleep(delay)
+
+            with self._bus_lock(), self._gain_lock:
+                self._ensure_configuration()
+                if generation != self._state.generation:
+                    # A setter ran during the wait; use its updated settings
+                    # and the slowest conversion interval for the next wait.
+                    continue
+
+                values = self.getVals(0x03, 6)
+                if not values or len(values) != 6:
+                    return False
+
+                self._state.gain_sample_pending = False
+                self._state.gain_conversion_pending = False
+                self._state.pending_conversion_interval = 0.0
+                scale = self.scaling[self._state.gain_value]
+                # The HMC5883L register sequence is X, Z, Y.
+                return [
+                    int.from_bytes(values[index : index + 2], "big", signed=True)
+                    / scale
+                    for index in (0, 4, 2)
+                ]
