@@ -313,7 +313,7 @@ def test_failed_transport_reconnect_is_retried_before_response_drain(bus):
     sensor._state.gain_sample_pending = False
     i2c._bus_state.pending_responses.append("ack")
     i2c._needs_reinit = True
-    device.get_ack.side_effect = [TimeoutError("late response was lost")] + [1] * 40
+    device.get_ack.side_effect = [OSError("serial response stream failed")] + [1] * 40
     device.connect.side_effect = [OSError("serial port temporarily unavailable"), None]
 
     with pytest.raises(OSError, match="temporarily unavailable"):

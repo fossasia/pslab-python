@@ -188,7 +188,7 @@ class _I2CPrimitive:
                     self._device.get_byte()
                 else:
                     self._device.get_ack()
-            except (TimeoutError, RuntimeError):
+            except (OSError, RuntimeError):
                 # A response may be lost or malformed. Reconnect before another
                 # command so later replies cannot be paired with the wrong request.
                 self._reset_transport()
