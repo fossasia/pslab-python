@@ -143,14 +143,14 @@ class I2C(_I2CPrimitive):
             started = True
             self._check_ack(ackstat, address, "read address")
             buffer[start:end] = self._read(bytes_to_read)
-        except Exception as exc:
+        except BaseException as exc:
             operation_error = exc
             raise
         finally:
             if started:
                 try:
                     self._stop()
-                except Exception:
+                except BaseException:
                     if operation_error is None:
                         raise
                     logger.exception(
@@ -196,16 +196,14 @@ class I2C(_I2CPrimitive):
                     self._stop()
                 finally:
                     started = False
-        except Exception as exc:
+        except BaseException as exc:
             operation_error = exc
             raise
         finally:
-            if started and (operation_error is not None or stop):
+            if started and operation_error is not None:
                 try:
                     self._stop()
-                except Exception:
-                    if operation_error is None:
-                        raise
+                except BaseException:
                     logger.exception(
                         "Failed to send I2C STOP while preserving the write error"
                     )
@@ -254,14 +252,14 @@ class I2C(_I2CPrimitive):
             ackstat = self._restart(address, 1)
             self._check_ack(ackstat, address, "read address")
             buffer_in[in_start:in_end] = self._read(bytes_to_read)
-        except Exception as exc:
+        except BaseException as exc:
             operation_error = exc
             raise
         finally:
             if started:
                 try:
                     self._stop()
-                except Exception:
+                except BaseException:
                     if operation_error is None:
                         raise
                     logger.exception(

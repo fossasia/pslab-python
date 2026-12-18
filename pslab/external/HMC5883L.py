@@ -2,7 +2,7 @@
 
 from contextlib import nullcontext
 from threading import Lock
-from time import monotonic, sleep
+from time import sleep
 
 _SENSOR_REGISTRY_LOCK = Lock()
 
@@ -102,37 +102,17 @@ class HMC5883L:
         if gain_changed:
             self._state.gain_conversion_pending = True
 
-    def _wait_until_ready(self, timeout):
-        """Wait until the sensor reports a completed conversion."""
-        deadline = monotonic() + timeout
-        while True:
-            status = self.getVals(self.STATUS, 1)
-            if status and status[0] & 0x01:
-                return
-
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                raise TimeoutError(
-                    "HMC5883L did not report a fresh measurement after configuration"
-                )
-            sleep(min(0.001, remaining))
-
     def _wait_for_fresh_conversion(self):
-        """Discard stale output and conversions made with the previous gain."""
+        """Wait long enough that no pre-change sample can be returned."""
         if not self._state.gain_sample_pending:
             return
 
-        self.getVals(0x03, 6)
         rate = self.dataOutputRate_choices[self.dataOutputRate]
-        timeout = max(0.1, (2.0 / rate) + 0.01)
-        self._wait_until_ready(timeout)
-
-        if self._state.gain_conversion_pending:
-            # The first conversion after a gain change still uses the previous gain.
-            self.getVals(0x03, 6)
-            self._wait_until_ready(timeout)
-            self._state.gain_conversion_pending = False
-
+        # The first set after a gain change uses the previous gain.
+        # Other configuration writes need 2/fDO for the first new data set.
+        periods = 3 if self._state.gain_conversion_pending else 2
+        sleep(periods / rate)
+        self._state.gain_conversion_pending = False
         self._state.gain_sample_pending = False
 
     def init(self):

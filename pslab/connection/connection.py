@@ -77,7 +77,10 @@ class ConnectionHandler(ABC):
         -------
         int
         """
-        return int.from_bytes(self.read(1), byteorder="little")
+        data = self.read(1)
+        if len(data) != 1:
+            raise TimeoutError("Timed out waiting for one byte from PSLab.")
+        return int.from_bytes(data, byteorder="little")
 
     def get_int(self) -> int:
         """Read a single two-byte integer value.

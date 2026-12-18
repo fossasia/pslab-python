@@ -44,7 +44,7 @@ class _I2CBusState:
         self.needs_reinit = False
         self.frequency = 125e3
         self.owner = None
-        self.pending_ack_responses = 0
+        self.pending_responses = []
 
 
 class _I2CPrimitive:
@@ -106,6 +106,7 @@ class _I2CPrimitive:
     def _init(self):
         """Initialize the I2C controller."""
         with self._transaction_lock:
+            self._drain_pending_responses()
             self._device.send_byte(CP.I2C_HEADER)
             self._device.send_byte(CP.I2C_INIT)
             self._get_ack()
@@ -127,6 +128,7 @@ class _I2CPrimitive:
 
         if self._MIN_BRGVAL <= brgval <= self._MAX_BRGVAL:
             with self._transaction_lock:
+                self._drain_pending_responses()
                 self._device.send_byte(CP.I2C_HEADER)
                 self._device.send_byte(CP.I2C_CONFIG)
                 self._device.send_int(brgval)
@@ -139,30 +141,48 @@ class _I2CPrimitive:
             raise ValueError(e)
 
     def _get_ack(self):
-        """Read an ACK and remember responses that arrive after a timeout."""
+        """Read an ACK and remember a response if the read is interrupted."""
         try:
             return self._device.get_ack()
-        except TimeoutError:
-            self._bus_state.pending_ack_responses += 1
+        except (TimeoutError, KeyboardInterrupt, SystemExit):
+            self._bus_state.pending_responses.append("ack")
             self._needs_reinit = True
             raise
 
-    def _drain_pending_acknowledgements(self):
-        """Consume timed-out command responses before issuing new commands."""
-        while self._bus_state.pending_ack_responses:
+    def _read_response_byte(self):
+        """Read a data byte and track its byte-plus-ACK response if interrupted."""
+        try:
+            return self._device.get_byte()
+        except (TimeoutError, KeyboardInterrupt, SystemExit):
+            self._bus_state.pending_responses.extend(("byte", "ack"))
+            self._needs_reinit = True
+            raise
+
+    def _reset_transport(self):
+        """Reconnect the transport to discard an irretrievably incomplete response."""
+        self._device.disconnect()
+        self._device.connect()
+        self._bus_state.pending_responses.clear()
+        self._running = False
+        self._mode = None
+        self._needs_reinit = True
+
+    def _drain_pending_responses(self):
+        """Consume late response bytes in order, reconnecting if a response is lost."""
+        while self._bus_state.pending_responses:
+            response_type = self._bus_state.pending_responses[0]
             try:
-                self._device.get_ack()
-            except TimeoutError as exc:
-                raise RuntimeError(
-                    "Cannot recover I2C bus while an earlier response is unread"
-                ) from exc
-            except RuntimeError as exc:
-                self._bus_state.pending_ack_responses -= 1
-                raise RuntimeError(
-                    "Unexpected response while draining pending I2C acknowledgements"
-                ) from exc
+                if response_type == "byte":
+                    self._device.get_byte()
+                else:
+                    self._device.get_ack()
+            except (TimeoutError, RuntimeError):
+                # A response may be lost or malformed. Reconnect before another
+                # command so later replies cannot be paired with the wrong request.
+                self._reset_transport()
+                return
             else:
-                self._bus_state.pending_ack_responses -= 1
+                self._bus_state.pending_responses.pop(0)
 
     def _recover(self):
         """Clear a stalled I2C bus and reinitialize the hardware controller."""
@@ -170,7 +190,7 @@ class _I2CPrimitive:
             return
 
         # Drain any late response before issuing recovery commands.
-        self._drain_pending_acknowledgements()
+        self._drain_pending_responses()
 
         # A slave may be holding SDA while waiting for the rest of a byte.
         # The firmware exposes one SCL pulse per command; I2C bus clear uses
@@ -242,26 +262,45 @@ class _I2CPrimitive:
 
         return addrs
 
+    def _start_owned_transaction(self, address: int, mode: int):
+        """Continue a transaction already owned by this thread."""
+        if self._needs_reinit:
+            self._stop()
+            return None
+
+        try:
+            return self._restart(address, mode)
+        except BaseException:
+            self._stop_preserving_error(
+                "Failed to stop I2C after an unsuccessful repeated START"
+            )
+            raise
+
+    def _start_new_transaction(self, address: int, mode: int) -> int:
+        """Send START and the first address phase after recording ownership."""
+        self._running = True
+        self._mode = mode
+        self._bus_state.owner = get_ident()
+        self._device.send_byte(CP.I2C_HEADER)
+        self._device.send_byte(CP.I2C_START)
+        self._device.send_byte((address << 1) | mode)
+        return self._get_ack() >> 4
+
+    def _stop_preserving_error(self, message: str) -> None:
+        """Attempt STOP without replacing the error that triggered cleanup."""
+        try:
+            self._stop()
+        except BaseException:
+            logger.exception(message)
+
     def _start(self, address: int, mode: int) -> int:
-        """Initiate a transfer or repeat START for this thread's open transfer."""
+        """Initiate a transfer or repeated START, releasing the lock on all exits."""
         if self._bus_state.owner == get_ident() and self._mode is not None:
-            if self._needs_reinit:
-                self._stop()
-            else:
-                try:
-                    return self._restart(address, mode)
-                except Exception:
-                    try:
-                        self._stop()
-                    except Exception:
-                        logger.exception(
-                            "Failed to stop I2C after an unsuccessful repeated START"
-                        )
-                    raise
+            ackstat = self._start_owned_transaction(address, mode)
+            if ackstat is not None:
+                return ackstat
 
         self._transaction_lock.acquire()
-        start_attempted = False
-
         try:
             self._recover()
             if self._mode is not None:
@@ -270,29 +309,12 @@ class _I2CPrimitive:
                     f"peripheral 0x{address:X}. Use _restart instead."
                 )
                 raise RuntimeError(msg)
-
-            self._device.send_byte(CP.I2C_HEADER)
-            secondary = CP.I2C_START
-
-            # Record the in-flight transaction before sending START. If the
-            # command or its ACK fails, cleanup must still attempt STOP.
-            self._running = True
-            self._mode = mode
-            self._bus_state.owner = get_ident()
-            start_attempted = True
-
-            self._device.send_byte(secondary)
-            self._device.send_byte((address << 1) | mode)
-            response = self._get_ack()
-            return response >> 4
-        except Exception:
-            if start_attempted:
-                try:
-                    self._stop()
-                except Exception:
-                    logger.exception(
-                        "Failed to stop I2C after an unsuccessful START/address phase"
-                    )
+            return self._start_new_transaction(address, mode)
+        except BaseException:
+            if self._bus_state.owner == get_ident():
+                self._stop_preserving_error(
+                    "Failed to stop I2C after an unsuccessful START/address phase"
+                )
             else:
                 self._transaction_lock.release()
             raise
@@ -329,13 +351,13 @@ class _I2CPrimitive:
         """Stop I2C transfer, retaining uncertain state until controller recovery."""
         try:
             if self._running or self._mode is not None:
-                self._drain_pending_acknowledgements()
+                self._drain_pending_responses()
                 self._device.send_byte(CP.I2C_HEADER)
                 self._device.send_byte(CP.I2C_STOP)
                 self._get_ack()
                 self._running = False
                 self._mode = None
-        except Exception:
+        except BaseException:
             # A failed STOP may not have reached the controller. Do not claim
             # that the hardware is idle; the next transaction must reinitialize it.
             self._needs_reinit = True
@@ -487,7 +509,7 @@ class _I2CPrimitive:
         """
         self._device.send_byte(CP.I2C_HEADER)
         self._device.send_byte(CP.I2C_READ_MORE)
-        data = self._device.get_byte()
+        data = self._read_response_byte()
         self._get_ack()
 
         return data
@@ -507,7 +529,7 @@ class _I2CPrimitive:
         """
         self._device.send_byte(CP.I2C_HEADER)
         self._device.send_byte(CP.I2C_READ_END)
-        data = self._device.get_byte()
+        data = self._read_response_byte()
         self._get_ack()
 
         return data
@@ -554,6 +576,7 @@ class _I2CPrimitive:
             self._get_ack()
 
             return bytearray(data)
+
 
 class I2CMaster(_I2CPrimitive):
     """I2C bus controller.
