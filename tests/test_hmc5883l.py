@@ -104,7 +104,7 @@ def test_get_raw_reads_and_scales_signed_axis_values(bus, raw_values, expected):
     i2c, device = bus
     sensor = connect(i2c)
     device.reset_mock()
-    # First discard the previous output, poll RDY, then read the new sample.
+    # Return data only after the configuration-settling interval.
     device.get_byte.side_effect = raw_values
 
     assert sensor.getRaw() == pytest.approx(expected)
@@ -227,11 +227,10 @@ def test_get_raw_recovers_bus_after_transaction_error(bus, failure):
     with pytest.raises((TimeoutError, RuntimeError), match=expected_error):
         sensor.getRaw()
 
+    assert i2c._needs_reinit
     if failure == "stop":
-        assert i2c._needs_reinit
         assert i2c._mode == 1
     else:
-        assert not i2c._needs_reinit
         assert i2c._mode is None
 
     device.reset_mock()
@@ -243,15 +242,14 @@ def test_get_raw_recovers_bus_after_transaction_error(bus, failure):
     assert sensor.getRaw() == pytest.approx(
         [1000 / 230.0, 300 / 230.0, -1000 / 230.0]
     )
-    if failure == "stop":
-        assert device.mock_calls.count(call.send_byte(CP.I2C_PULLDOWN_SCL)) == 9
-        assert device.mock_calls.count(call.send_byte(CP.I2C_CONFIG)) == 2
-        assert device.send_int.call_args_list[:9] == [call(5)] * 9
-        target_brg = i2c._get_i2c_brgval(i2c._bus_state.frequency)
-        assert device.send_int.call_args_list[-2:] == [
-            call(target_brg + 1),
-            call(target_brg),
-        ]
+    assert device.mock_calls.count(call.send_byte(CP.I2C_PULLDOWN_SCL)) == 9
+    assert device.mock_calls.count(call.send_byte(CP.I2C_CONFIG)) == 2
+    assert device.send_int.call_args_list[:9] == [call(5)] * 9
+    target_brg = i2c._get_i2c_brgval(i2c._bus_state.frequency)
+    assert device.send_int.call_args_list[-2:] == [
+        call(target_brg + 1),
+        call(target_brg),
+    ]
 
 
 def test_late_stop_ack_is_drained_before_bus_recovery(bus):
@@ -387,7 +385,7 @@ def test_sensor_wrappers_share_gain_state_for_same_bus_and_address(bus):
     )
 
 
-def test_get_raw_discards_stale_sample_and_waits_for_rdy(bus, monkeypatch):
+def test_get_raw_waits_for_gain_settling_interval(bus, monkeypatch):
     i2c, _ = bus
     sensor = connect(i2c)
     sensor.setGain(2)
