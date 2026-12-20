@@ -111,6 +111,22 @@ class _FakeUARTDevice:
         return 0
 
 
+@pytest.fixture
+def fake_clock(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Provide a deterministic virtual clock for busio.UART polling tests."""
+    now = 0.0
+
+    def fake_time() -> float:
+        return now
+
+    def fake_sleep(seconds: float) -> None:
+        nonlocal now
+        now += seconds
+
+    monkeypatch.setattr(busio.time, "time", fake_time)
+    monkeypatch.setattr(busio.time, "sleep", fake_sleep)
+
+
 def _make_uart(device: _FakeUARTDevice, timeout: float = 0.1) -> busio.UART:
     """Helper to initialize a UART instance for read testing without hardware setup."""
     uart = busio.UART.__new__(busio.UART)
@@ -119,38 +135,38 @@ def _make_uart(device: _FakeUARTDevice, timeout: float = 0.1) -> busio.UART:
     return uart
 
 
-def test_busio_uart_readline_preserves_newline():
+def test_busio_uart_readline_preserves_newline(fake_clock):
     device = _FakeUARTDevice(b"hello\r\n")
     uart = _make_uart(device)
     assert uart.readline() == b"hello\r\n"
 
 
-def test_busio_uart_readline_blank_line():
+def test_busio_uart_readline_blank_line(fake_clock):
     device = _FakeUARTDevice(b"\n")
     uart = _make_uart(device)
     assert uart.readline() == b"\n"
 
 
-def test_busio_uart_readline_successive_lines():
+def test_busio_uart_readline_successive_lines(fake_clock):
     device = _FakeUARTDevice(b"first\r\nsecond\n")
     uart = _make_uart(device)
     assert uart.readline() == b"first\r\n"
     assert uart.readline() == b"second\n"
 
 
-def test_busio_uart_readline_timeout_empty():
+def test_busio_uart_readline_timeout_empty(fake_clock):
     device = _FakeUARTDevice(b"")
     uart = _make_uart(device, timeout=0.05)
     assert uart.readline() is None
 
 
-def test_busio_uart_readline_timeout_partial():
+def test_busio_uart_readline_timeout_partial(fake_clock):
     device = _FakeUARTDevice(b"partial")
     uart = _make_uart(device, timeout=0.05)
     assert uart.readline() == b"partial"
 
 
-def test_busio_uart_read_nbytes():
+def test_busio_uart_read_nbytes(fake_clock):
     device = _FakeUARTDevice(b"12345678")
     uart = _make_uart(device)
     assert uart.read(4) == b"1234"
