@@ -88,10 +88,11 @@ class HMC5883L():
         vals = self.getVals(0x03, 6)
         if vals:
             if len(vals) == 6:
+                # The output registers are ordered X, Z, Y.
                 return [
                     int.from_bytes(vals[a * 2 : a * 2 + 2], "big", signed=True)
                     / self.scaling[self.gainValue]
-                    for a in range(3)
+                    for a in (0, 2, 1)
                 ]
             else:
                 return False
