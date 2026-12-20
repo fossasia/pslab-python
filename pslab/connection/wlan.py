@@ -84,6 +84,8 @@ class WLANHandler(ConnectionHandler):
 
         while remaining > 0:
             chunk = self._sock.recv(min(remaining, buf_size))
+            if not chunk:
+                raise ConnectionError("PSLab closed the WLAN connection")
             received += chunk
             remaining -= len(chunk)
 
