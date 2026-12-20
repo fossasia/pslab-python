@@ -53,14 +53,19 @@ class HMC5883L():
     def init(self):
         self.__writeCONFA__()
         self.__writeCONFB__()
-        self.I2C.writeBulk(self.ADDRESS, [self.MODE, 0])  # enable continuous measurement mode
+        # Enable continuous measurement mode.
+        self.I2C.writeto(self.ADDRESS, bytes([self.MODE, 0]))
 
     def __writeCONFB__(self):
-        self.I2C.writeBulk(self.ADDRESS, [self.CONFB, self.gainValue << 5])  # set gain
+        self.I2C.writeto(self.ADDRESS, bytes([self.CONFB, self.gainValue << 5]))  # set gain
 
     def __writeCONFA__(self):
-        self.I2C.writeBulk(self.ADDRESS, [self.CONFA, (self.dataOutputRate << 2) | (self.samplesToAverage << 5) | (
-            self.measurementConf)])
+        config = (
+            (self.dataOutputRate << 2)
+            | (self.samplesToAverage << 5)
+            | self.measurementConf
+        )
+        self.I2C.writeto(self.ADDRESS, bytes([self.CONFA, config]))
 
     def setSamplesToAverage(self, num):
         self.samplesToAverage = self.samplesToAverage_choices.index(num)
@@ -75,14 +80,19 @@ class HMC5883L():
         self.__writeCONFB__()
 
     def getVals(self, addr, numbytes):
-        vals = self.I2C.readBulk(self.ADDRESS, addr, numbytes)
+        vals = bytearray(numbytes)
+        self.I2C.writeto_then_readfrom(self.ADDRESS, bytes([addr]), vals)
         return vals
 
     def getRaw(self):
         vals = self.getVals(0x03, 6)
         if vals:
             if len(vals) == 6:
-                return [int16(vals[a * 2] << 8 | vals[a * 2 + 1]) / self.scaling[self.gainValue] for a in range(3)]
+                return [
+                    int.from_bytes(vals[a * 2 : a * 2 + 2], "big", signed=True)
+                    / self.scaling[self.gainValue]
+                    for a in range(3)
+                ]
             else:
                 return False
         else:
