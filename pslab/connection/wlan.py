@@ -46,6 +46,7 @@ class WLANHandler(ConnectionHandler):
     @timeout.setter
     def timeout(self, value: float) -> None:
         self._sock.settimeout(value)
+        self._timeout = value
 
     def connect(self) -> None:
         """Connect to PSLab."""
@@ -54,9 +55,8 @@ class WLANHandler(ConnectionHandler):
             self._sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             self._sock.settimeout(self.timeout)
 
-        self._sock.connect((self.host, self.port))
-
         try:
+            self._sock.connect((self.host, self.port))
             self.get_version()
         except Exception:
             self._sock.close()
@@ -83,7 +83,14 @@ class WLANHandler(ConnectionHandler):
         remaining = numbytes
 
         while remaining > 0:
-            chunk = self._sock.recv(min(remaining, buf_size))
+            try:
+                chunk = self._sock.recv(min(remaining, buf_size))
+            except ConnectionError:
+                self._sock.close()
+                raise
+            if not chunk:
+                self._sock.close()
+                raise ConnectionError("PSLab closed the WLAN connection")
             received += chunk
             remaining -= len(chunk)
 
@@ -107,8 +114,16 @@ class WLANHandler(ConnectionHandler):
 
         while remaining > 0:
             chunk = data[sent : sent + min(remaining, buf_size)]
-            sent += self._sock.send(chunk)
-            remaining -= len(chunk)
+            try:
+                count = self._sock.send(chunk)
+            except ConnectionError:
+                self._sock.close()
+                raise
+            if not count:
+                self._sock.close()
+                raise ConnectionError("PSLab closed the WLAN connection")
+            sent += count
+            remaining -= count
 
         return sent
 
