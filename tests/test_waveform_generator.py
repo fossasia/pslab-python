@@ -296,10 +296,15 @@ def test_load_table_rejects_invalid_shape_or_non_finite(points):
     "points",
     [
         np.array([True] * 512, dtype=bool),
+        [True] + [0.0] * 511,
         np.array([True] + [0.0] * 511, dtype=object),
+        np.array([np.array(True)] + [0.0] * 511, dtype=object),
+        np.array([bytearray(b"1")] + [0.0] * 511, dtype=object),
         np.full(512, 1 + 2j),
         np.array(["1.0"] * 512),
         np.array(["1.0"] * 512, dtype=object),
+        np.ones(512, dtype="timedelta64[s]"),
+        np.full(512, np.timedelta64("NaT", "s")),
     ],
 )
 def test_load_table_rejects_non_real_types(points):
@@ -349,3 +354,20 @@ def test_load_table_accepts_valid_points_clips_and_uploads():
     assert wave._device.send_int.call_count == 512
     assert wave._device.send_byte.call_count == 2 + 32
     wave._device.get_ack.assert_called_once_with()
+
+
+def test_load_table_clamps_huge_finite_ints_and_rolls_back_on_io_error():
+    wave = _mock_waveform_generator()
+    wave.load_table("SI1", [10**400] + [0] * 510 + [-(10**400)])
+    assert wave._channels["SI1"].waveform_table[0] == 511
+    assert wave._channels["SI1"].waveform_table[-1] == 0
+
+    prev_table = wave._channels["SI1"].waveform_table.copy()
+    wave._channels["SI1"].wavetype = "sine"
+    wave._device.get_ack.side_effect = RuntimeError("ack timeout")
+
+    with pytest.raises(RuntimeError, match="ack timeout"):
+        wave.load_table("SI1", np.zeros(512))
+
+    assert wave._channels["SI1"].wavetype == "sine"
+    assert wave._channels["SI1"].waveform_table == prev_table
