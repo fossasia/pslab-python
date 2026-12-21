@@ -11,6 +11,7 @@ Before running the tests, connect:
 
 import time
 
+from fractions import Fraction
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -305,6 +306,8 @@ def test_load_table_rejects_invalid_shape_or_non_finite(points):
         np.array(["1.0"] * 512, dtype=object),
         np.ones(512, dtype="timedelta64[s]"),
         np.full(512, np.timedelta64("NaT", "s")),
+        np.array([np.array(np.timedelta64(1, "ns"))] + [0.0] * 511, dtype=object),
+        np.array([np.array(np.datetime64(1, "ns"))] + [0.0] * 511, dtype=object),
     ],
 )
 def test_load_table_rejects_non_real_types(points):
@@ -358,6 +361,10 @@ def test_load_table_accepts_valid_points_clips_and_uploads():
 
 def test_load_table_clamps_huge_finite_ints_and_rolls_back_on_io_error():
     wave = _mock_waveform_generator()
+    wave.load_table("SI1", [Fraction(1, 2)] + [Fraction(10**400, 1)] + [0] * 510)
+    assert wave._channels["SI1"].waveform_table[0] > 255
+    assert wave._channels["SI1"].waveform_table[1] == 511
+
     wave.load_table("SI1", [10**400] + [0] * 510 + [-(10**400)])
     assert wave._channels["SI1"].waveform_table[0] == 511
     assert wave._channels["SI1"].waveform_table[-1] == 0

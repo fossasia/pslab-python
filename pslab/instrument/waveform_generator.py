@@ -298,10 +298,12 @@ class WaveformGenerator:
     def _coerce_real_number(val) -> float:
         """Convert a single real numeric value to float, rejecting booleans."""
         if isinstance(val, np.ndarray) and val.ndim == 0:
+            if val.dtype.kind not in ("i", "u", "f"):
+                raise TypeError("Waveform table must contain real numbers.")
             val = val.item()
         if isinstance(val, (bool, np.bool_)) or not isinstance(val, numbers.Real):
             raise TypeError("Waveform table must contain real numbers.")
-        if not isinstance(val, (int, np.integer)) and not np.isfinite(val):
+        if not isinstance(val, numbers.Rational) and not np.isfinite(val):
             raise ValueError("Waveform table must contain only finite values.")
         fmax = 1e100
         if val > fmax:
