@@ -11,6 +11,8 @@ Before running the tests, connect:
 
 import time
 
+from unittest.mock import MagicMock
+
 import numpy as np
 import pytest
 from scipy.optimize import curve_fit
@@ -255,3 +257,95 @@ def test_pwm_get_frequency(pwm: PWMGenerator):
 def test_pwm_set_negative_frequency(pwm: PWMGenerator):
     with pytest.raises(ValueError):
         pwm.generate("SQ1", -1, 0.5)
+
+
+def _mock_waveform_generator() -> WaveformGenerator:
+    device = MagicMock()
+    return WaveformGenerator(device)
+
+
+@pytest.mark.parametrize(
+    "points",
+    [
+        np.array([]),
+        np.zeros(511),
+        np.zeros(513),
+        np.zeros((2, 256)),
+        np.zeros((512, 1)),
+        np.full(512, np.nan),
+        np.full(512, np.inf),
+        np.full(512, -np.inf),
+    ],
+)
+def test_load_table_rejects_invalid_shape_or_non_finite(points):
+    wave = _mock_waveform_generator()
+    initial_table = wave._channels["SI1"].waveform_table.copy()
+    wave._channels["SI1"].wavetype = "sine"
+
+    with pytest.raises(ValueError):
+        wave.load_table("SI1", points)
+
+    assert wave._channels["SI1"].wavetype == "sine"
+    assert wave._channels["SI1"].waveform_table == initial_table
+    wave._device.send_byte.assert_not_called()
+    wave._device.send_int.assert_not_called()
+    wave._device.get_ack.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "points",
+    [
+        np.array([True] * 512, dtype=bool),
+        np.array([True] + [0.0] * 511, dtype=object),
+        np.full(512, 1 + 2j),
+        np.array(["1.0"] * 512),
+        np.array(["1.0"] * 512, dtype=object),
+    ],
+)
+def test_load_table_rejects_non_real_types(points):
+    wave = _mock_waveform_generator()
+    initial_table = wave._channels["SI1"].waveform_table.copy()
+    wave._channels["SI1"].wavetype = "sine"
+
+    with pytest.raises(TypeError):
+        wave.load_table("SI1", points)
+
+    assert wave._channels["SI1"].wavetype == "sine"
+    assert wave._channels["SI1"].waveform_table == initial_table
+    wave._device.send_byte.assert_not_called()
+    wave._device.send_int.assert_not_called()
+    wave._device.get_ack.assert_not_called()
+
+
+def test_load_function_rejects_invalid_output_without_mutating_state():
+    wave = _mock_waveform_generator()
+    initial_table = wave._channels["SI1"].waveform_table.copy()
+    wave._channels["SI1"].wavetype = "sine"
+
+    with pytest.raises(ValueError):
+        wave.load_function("SI1", lambda x: x[:-1], [0, 1])
+
+    with pytest.raises(ValueError):
+        wave.load_function("SI1", lambda x: np.full_like(x, np.nan), [0, 1])
+
+    assert wave._channels["SI1"].wavetype == "sine"
+    assert wave._channels["SI1"].waveform_table == initial_table
+    wave._device.send_byte.assert_not_called()
+    wave._device.send_int.assert_not_called()
+    wave._device.get_ack.assert_not_called()
+
+
+def test_load_table_accepts_valid_points_clips_and_uploads():
+    wave = _mock_waveform_generator()
+    points = [-5.0] + [0.0] * 510 + [5.0]
+
+    wave.load_table("SI1", points)
+
+    assert wave._channels["SI1"].wavetype == "custom"
+    table = wave._channels["SI1"].waveform_table
+    assert len(table) == 512
+    assert table[0] == 0
+    assert table[-1] == 511
+    assert wave._device.send_int.call_count == 512
+    assert wave._device.send_byte.call_count == 2 + 32
+    wave._device.get_ack.assert_called_once_with()

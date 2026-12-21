@@ -261,7 +261,7 @@ class WaveformGenerator:
 
             function = sine
             span = [0, 2 * np.pi]
-            self._channels[channel].wavetype = "sine"
+            mode = "sine"
         elif function == "tria":
 
             def tria(x):
@@ -269,15 +269,13 @@ class WaveformGenerator:
 
             function = tria
             span = [0, 4]
-            self._channels[channel].wavetype = "tria"
+            mode = "tria"
         else:
-            self._channels[channel].wavetype = "custom"
+            mode = "custom"
 
         x = np.arange(span[0], span[1], (span[1] - span[0]) / 512)
         y = function(x)
-        self._load_table(
-            channel=channel, points=y, mode=self._channels[channel].wavetype
-        )
+        self._load_table(channel=channel, points=y, mode=mode)
 
     def load_table(self, channel: str, points: np.ndarray):
         """Load a custom waveform as a table.
@@ -293,7 +291,40 @@ class WaveformGenerator:
         """
         self._load_table(channel, points, "custom")
 
+    @classmethod
+    def _validate_waveform_table(cls, points: np.ndarray) -> np.ndarray:
+        """Validate that a waveform table is a 1D array of 512 finite real numbers."""
+        arr = np.asarray(points)
+        if arr.ndim != 1 or arr.shape[0] != cls._HIGHRES_TABLE_SIZE:
+            raise ValueError(
+                f"Waveform table must be 1D with length {cls._HIGHRES_TABLE_SIZE}, "
+                f"got shape {arr.shape}."
+            )
+        if arr.dtype == np.bool_ or np.issubdtype(arr.dtype, np.complexfloating):
+            raise TypeError(
+                "Waveform table must contain real numbers, not booleans or complex."
+            )
+        if arr.dtype == object:
+            invalid = (bool, np.bool_, complex, np.complexfloating, str, bytes)
+            if any(isinstance(val, invalid) for val in arr):
+                raise TypeError("Waveform table must contain real numbers.")
+            try:
+                arr = arr.astype(float)
+            except (TypeError, ValueError) as exc:
+                raise TypeError("Waveform table must contain real numbers.") from exc
+        elif not np.issubdtype(arr.dtype, np.number):
+            raise TypeError(
+                f"Waveform table must contain real numbers, got dtype {arr.dtype}."
+            )
+        else:
+            arr = arr.astype(float, copy=False)
+
+        if not np.all(np.isfinite(arr)):
+            raise ValueError("Waveform table must contain only finite values.")
+        return arr
+
     def _load_table(self, channel, points, mode="custom"):
+        points = self._validate_waveform_table(points)
         self._channels[channel].wavetype = mode
         self._channels[channel].waveform_table = points
         logger.info(f"Reloaded waveform table for {channel}: {mode}.")
