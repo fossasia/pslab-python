@@ -5,7 +5,10 @@ PWMGenerator. WaveformGenerator can output arbitrary waveforms on pins SI1 and
 SI2. PWMGenerator can output square waveforms on pins SQ1, SQ2, SQ3, and SQ4.
 """
 
+import contextlib
 import logging
+import numbers
+import threading
 from typing import Callable, List, Tuple, Union
 
 import numpy as np
@@ -120,6 +123,7 @@ class WaveformGenerator:
     def __init__(self, device: ConnectionHandler | None = None):
         self._channels = {n: AnalogOutput(n) for n in ("SI1", "SI2")}
         self._device = device if device is not None else autoconnect()
+        self._upload_lock = threading.Lock()
 
     def generate(
         self,
@@ -261,7 +265,7 @@ class WaveformGenerator:
 
             function = sine
             span = [0, 2 * np.pi]
-            self._channels[channel].wavetype = "sine"
+            mode = "sine"
         elif function == "tria":
 
             def tria(x):
@@ -269,15 +273,13 @@ class WaveformGenerator:
 
             function = tria
             span = [0, 4]
-            self._channels[channel].wavetype = "tria"
+            mode = "tria"
         else:
-            self._channels[channel].wavetype = "custom"
+            mode = "custom"
 
         x = np.arange(span[0], span[1], (span[1] - span[0]) / 512)
         y = function(x)
-        self._load_table(
-            channel=channel, points=y, mode=self._channels[channel].wavetype
-        )
+        self._load_table(channel=channel, points=y, mode=mode)
 
     def load_table(self, channel: str, points: np.ndarray):
         """Load a custom waveform as a table.
@@ -293,23 +295,82 @@ class WaveformGenerator:
         """
         self._load_table(channel, points, "custom")
 
+    @staticmethod
+    def _coerce_real_number(val) -> float:
+        """Convert a single real numeric value to float, rejecting booleans."""
+        if isinstance(val, np.ndarray) and val.ndim == 0:
+            if val.dtype.kind not in ("i", "u", "f"):
+                raise TypeError("Waveform table must contain real numbers.")
+            val = val.item()
+        if isinstance(val, (bool, np.bool_)) or not isinstance(val, numbers.Real):
+            raise TypeError("Waveform table must contain real numbers.")
+        if not isinstance(val, numbers.Rational) and not np.isfinite(val):
+            raise ValueError("Waveform table must contain only finite values.")
+        fmax = 1e100
+        if val > fmax:
+            return fmax
+        if val < -fmax:
+            return -fmax
+        return float(val)
+
+    @classmethod
+    def _validate_waveform_table(cls, points: np.ndarray) -> np.ndarray:
+        """Validate that a waveform table is a 1D array of 512 finite real numbers."""
+        arr = np.asarray(points)
+        if arr.ndim != 1 or arr.shape[0] != cls._HIGHRES_TABLE_SIZE:
+            raise ValueError(
+                f"Waveform table must be 1D with length {cls._HIGHRES_TABLE_SIZE}, "
+                f"got shape {arr.shape}."
+            )
+        if not isinstance(points, np.ndarray) or arr.dtype == object:
+            source = points if not isinstance(points, np.ndarray) else arr
+            return np.array(
+                [cls._coerce_real_number(val) for val in source], dtype=float
+            )
+        if arr.dtype.kind not in ("i", "u", "f"):
+            raise TypeError(
+                f"Waveform table must contain real numbers, got dtype {arr.dtype}."
+            )
+        if not np.all(np.isfinite(arr)):
+            raise ValueError("Waveform table must contain only finite values.")
+        fmax = 1e100
+        return np.clip(arr, -fmax, fmax).astype(float, copy=False)
+
     def _load_table(self, channel, points, mode="custom"):
-        self._channels[channel].wavetype = mode
-        self._channels[channel].waveform_table = points
-        logger.info(f"Reloaded waveform table for {channel}: {mode}.")
-        self._device.send_byte(CP.WAVEGEN)
+        points = self._validate_waveform_table(points)
+        with self._upload_lock:
+            chan = self._channels[channel]
+            prev_wavetype = chan.wavetype
+            prev_table = chan._waveform_table
+            try:
+                chan.wavetype = mode
+                chan.waveform_table = points
+                logger.info(f"Reloaded waveform table for {channel}: {mode}.")
+                self._device.send_byte(CP.WAVEGEN)
 
-        if self._channels[channel].name == "SI1":
-            self._device.send_byte(CP.LOAD_WAVEFORM1)
-        else:
-            self._device.send_byte(CP.LOAD_WAVEFORM2)
+                if chan.name == "SI1":
+                    self._device.send_byte(CP.LOAD_WAVEFORM1)
+                else:
+                    self._device.send_byte(CP.LOAD_WAVEFORM2)
 
-        for val in self._channels[channel].waveform_table:
-            self._device.send_int(val)
-        for val in self._channels[channel].lowres_waveform_table:
-            self._device.send_byte(val)
+                for val in chan.waveform_table:
+                    self._device.send_int(val)
+                for val in chan.lowres_waveform_table:
+                    self._device.send_byte(val)
 
-        self._device.get_ack()
+                self._device.get_ack()
+            except Exception as exc:
+                chan.wavetype = prev_wavetype
+                chan._waveform_table = prev_table
+                msg = (
+                    f"Waveform upload failed for {channel}; device contents may "
+                    "have changed. Retry a full upload before relying on output."
+                )
+                if hasattr(exc, "add_note"):
+                    exc.add_note(msg)
+                with contextlib.suppress(Exception):
+                    logger.warning(msg)
+                raise
 
 
 class PWMGenerator:
