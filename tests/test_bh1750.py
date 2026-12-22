@@ -116,6 +116,24 @@ def test_read_recovers_after_communication_error(bus, failure):
     ]
     assert i2c._mode is None
     assert not i2c._running
+    device.reset_mock()
     device.get_ack.side_effect = None
     device.get_byte.side_effect = [1, 32]
     assert sensor.getRaw() == [240]
+    assert device.mock_calls == [
+        call.send_byte(CP.I2C_HEADER),
+        call.send_byte(CP.I2C_START),
+        call.send_byte(0x47),
+        call.get_ack(),
+        call.send_byte(CP.I2C_HEADER),
+        call.send_byte(CP.I2C_READ_MORE),
+        call.get_byte(),
+        call.get_ack(),
+        call.send_byte(CP.I2C_HEADER),
+        call.send_byte(CP.I2C_READ_END),
+        call.get_byte(),
+        call.get_ack(),
+        call.send_byte(CP.I2C_HEADER),
+        call.send_byte(CP.I2C_STOP),
+        call.get_ack(),
+    ]
