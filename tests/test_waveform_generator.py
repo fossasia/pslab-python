@@ -373,8 +373,10 @@ def test_load_table_clamps_huge_finite_ints_and_rolls_back_on_io_error():
     wave._channels["SI1"].wavetype = "sine"
     wave._device.get_ack.side_effect = RuntimeError("ack timeout")
 
-    with pytest.raises(RuntimeError, match="ack timeout"):
+    with pytest.raises(RuntimeError, match="ack timeout") as exc_info:
         wave.load_table("SI1", np.zeros(512))
 
+    if hasattr(exc_info.value, "__notes__"):
+        assert any("Retry a full upload" in n for n in exc_info.value.__notes__)
     assert wave._channels["SI1"].wavetype == "sine"
     assert wave._channels["SI1"].waveform_table == prev_table

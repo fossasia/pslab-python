@@ -358,9 +358,16 @@ class WaveformGenerator:
                     self._device.send_byte(val)
 
                 self._device.get_ack()
-            except Exception:
+            except Exception as exc:
                 chan.wavetype = prev_wavetype
                 chan._waveform_table = prev_table
+                msg = (
+                    f"Waveform upload failed for {channel}; device contents may "
+                    "have changed. Retry a full upload before relying on output."
+                )
+                logger.warning(msg)
+                if hasattr(exc, "add_note"):
+                    exc.add_note(msg)
                 raise
 
 
