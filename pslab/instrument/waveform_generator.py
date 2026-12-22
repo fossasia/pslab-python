@@ -5,6 +5,7 @@ PWMGenerator. WaveformGenerator can output arbitrary waveforms on pins SI1 and
 SI2. PWMGenerator can output square waveforms on pins SQ1, SQ2, SQ3, and SQ4.
 """
 
+import contextlib
 import logging
 import numbers
 import threading
@@ -365,9 +366,10 @@ class WaveformGenerator:
                     f"Waveform upload failed for {channel}; device contents may "
                     "have changed. Retry a full upload before relying on output."
                 )
-                logger.warning(msg)
                 if hasattr(exc, "add_note"):
                     exc.add_note(msg)
+                with contextlib.suppress(Exception):
+                    logger.warning(msg)
                 raise
 
 

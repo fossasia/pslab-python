@@ -376,7 +376,8 @@ def test_load_table_clamps_huge_finite_ints_and_rolls_back_on_io_error():
     with pytest.raises(RuntimeError, match="ack timeout") as exc_info:
         wave.load_table("SI1", np.zeros(512))
 
-    if hasattr(exc_info.value, "__notes__"):
-        assert any("Retry a full upload" in n for n in exc_info.value.__notes__)
+    if hasattr(exc_info.value, "add_note"):
+        notes = getattr(exc_info.value, "__notes__", [])
+        assert any("Retry a full upload" in n for n in notes)
     assert wave._channels["SI1"].wavetype == "sine"
     assert wave._channels["SI1"].waveform_table == prev_table
