@@ -1,23 +1,27 @@
-from numpy import int16, std
-from PSL.SENSORS.Kalman import KalmanFilter
+from numpy import std
+
+from pslab.external.Kalman import KalmanFilter
 
 
 def connect(route, **args):
     return MPU6050(route, **args)
 
 
-class MPU6050():
-    '''
+class MPU6050:
+    """
     Mandatory members:
     GetRaw : Function called by Graphical apps. Must return values stored in a list
-    NUMPLOTS : length of list returned by GetRaw. Even single datapoints need to be stored in a list before returning
-    PLOTNAMES : a list of strings describing each element in the list returned by GetRaw. len(PLOTNAMES) = NUMPLOTS
+    NUMPLOTS : length of list returned by GetRaw. Even single datapoints need to be
+        stored in a list before returning
+    PLOTNAMES : a list of strings describing each element in the list returned by
+        GetRaw. len(PLOTNAMES) = NUMPLOTS
     name : the name of the sensor shown to the user
     params:
-        A dictionary of function calls(single arguments only) paired with list of valid argument values. (Primitive. I know.)
+        A dictionary of function calls (single arguments only) paired with list of
+        valid argument values. (Primitive. I know.)
         These calls can be used for one time configuration settings
+    """
 
-    '''
     GYRO_CONFIG = 0x1B
     ACCEL_CONFIG = 0x1C
     GYRO_SCALING = [131, 65.5, 32.8, 16.4]
@@ -25,110 +29,145 @@ class MPU6050():
     AR = 3
     GR = 3
     NUMPLOTS = 7
-    PLOTNAMES = ['Ax', 'Ay', 'Az', 'Temp', 'Gx', 'Gy', 'Gz']
+    PLOTNAMES = ["Ax", "Ay", "Az", "Temp", "Gx", "Gy", "Gz"]
     ADDRESS = 0x68
-    name = 'Accel/gyro'
+    name = "Accel/gyro"
 
     def __init__(self, I2C, **args):
         self.I2C = I2C
-        self.ADDRESS = args.get('address', self.ADDRESS)
-        self.name = 'Accel/gyro'
-        self.params = {'powerUp': None, 'setGyroRange': [250, 500, 1000, 2000], 'setAccelRange': [2, 4, 8, 16],
-                       'KalmanFilter': {'dataType': 'double', 'min': 0, 'max': 1000, 'prefix': 'value: '}}
+        bound_address = getattr(I2C, "address", None)
+        if "address" in args:
+            address = args["address"]
+            if bound_address is not None and address != bound_address:
+                raise ValueError(
+                    f"Address 0x{address:02x} does not match I2CSlave "
+                    f"address 0x{bound_address:02x}"
+                )
+            self.ADDRESS = address
+        elif bound_address is not None:
+            self.ADDRESS = bound_address
+        self.name = "Accel/gyro"
+        self.params = {
+            "powerUp": None,
+            "setGyroRange": [250, 500, 1000, 2000],
+            "setAccelRange": [2, 4, 8, 16],
+            "KalmanFilter": {
+                "dataType": "double",
+                "min": 0,
+                "max": 1000,
+                "prefix": "value: ",
+            },
+        }
         self.setGyroRange(2000)
         self.setAccelRange(16)
         self.powerUp()
         self.K = None
 
+    @staticmethod
+    def _to_int16(msb: int, lsb: int) -> int:
+        return int.from_bytes(bytes((msb, lsb)), byteorder="big", signed=True)
+
+    def _write_register(self, register: int, value: int) -> None:
+        write = getattr(self.I2C, "writeto", None)
+        if write is not None:
+            write(self.ADDRESS, bytes((register, value)))
+        elif hasattr(self.I2C, "write"):
+            self.I2C.write(bytes((value,)), register)
+        else:
+            self.I2C.writeBulk(self.ADDRESS, [register, value])
+
     def KalmanFilter(self, opt):
         if opt == 0:
             self.K = None
             return
-        noise = [[]] * self.NUMPLOTS
-        for a in range(500):
+
+        noise = [[] for _ in range(self.NUMPLOTS)]
+        for _ in range(500):
             vals = self.getRaw()
-            for b in range(self.NUMPLOTS): noise[b].append(vals[b])
+            for b in range(self.NUMPLOTS):
+                noise[b].append(vals[b])
 
         self.K = [None] * 7
         for a in range(self.NUMPLOTS):
             sd = std(noise[a])
-            self.K[a] = KalmanFilter(1. / opt, sd ** 2)
+            self.K[a] = KalmanFilter(1.0 / opt, sd**2)
 
     def getVals(self, addr, numbytes):
-        vals = self.I2C.readBulk(self.ADDRESS, addr, numbytes)
-        return vals
+        read = getattr(self.I2C, "writeto_then_readfrom", None)
+        if read is not None:
+            vals = bytearray(numbytes)
+            read(self.ADDRESS, bytes((addr,)), vals)
+            return vals
+        if hasattr(self.I2C, "read"):
+            return self.I2C.read(numbytes, addr)
+        return self.I2C.readBulk(self.ADDRESS, addr, numbytes)
 
     def powerUp(self):
-        self.I2C.writeBulk(self.ADDRESS, [0x6B, 0])
+        self._write_register(0x6B, 0)
 
     def setGyroRange(self, rs):
-        self.GR = self.params['setGyroRange'].index(rs)
-        self.I2C.writeBulk(self.ADDRESS, [self.GYRO_CONFIG, self.GR << 3])
+        gr = self.params["setGyroRange"].index(rs)
+        self._write_register(self.GYRO_CONFIG, gr << 3)
+        self.GR = gr
 
     def setAccelRange(self, rs):
-        self.AR = self.params['setAccelRange'].index(rs)
-        self.I2C.writeBulk(self.ADDRESS, [self.ACCEL_CONFIG, self.AR << 3])
+        ar = self.params["setAccelRange"].index(rs)
+        self._write_register(self.ACCEL_CONFIG, ar << 3)
+        self.AR = ar
 
     def getRaw(self):
-        '''
-        This method must be defined if you want GUIs to use this class to generate
-        plots on the fly.
-        It must return a set of different values read from the sensor. such as X,Y,Z acceleration.
-        The length of this list must not change, and must be defined in the variable NUMPLOTS.
-
-        GUIs will generate as many plots, and the data returned from this method will be appended appropriately
-        '''
+        """Return scaled [Ax, Ay, Az, Temp, Gx, Gy, Gz] readings, or False."""
         vals = self.getVals(0x3B, 14)
         if vals:
             if len(vals) == 14:
                 raw = [0] * 7
-                for a in range(3): raw[a] = 1. * int16(vals[a * 2] << 8 | vals[a * 2 + 1]) / self.ACCEL_SCALING[self.AR]
-                for a in range(4, 7): raw[a] = 1. * int16(vals[a * 2] << 8 | vals[a * 2 + 1]) / self.GYRO_SCALING[
-                    self.GR]
-                raw[3] = int16(vals[6] << 8 | vals[7]) / 340. + 36.53
+                for a in range(3):
+                    raw[a] = (
+                        1.0
+                        * self._to_int16(vals[a * 2], vals[a * 2 + 1])
+                        / self.ACCEL_SCALING[self.AR]
+                    )
+                for a in range(4, 7):
+                    raw[a] = (
+                        1.0
+                        * self._to_int16(vals[a * 2], vals[a * 2 + 1])
+                        / self.GYRO_SCALING[self.GR]
+                    )
+                raw[3] = self._to_int16(vals[6], vals[7]) / 340.0 + 36.53
                 if not self.K:
                     return raw
-                else:
-                    for b in range(self.NUMPLOTS):
-                        self.K[b].input_latest_noisy_measurement(raw[b])
-                        raw[b] = self.K[b].get_latest_estimated_measurement()
-                    return raw
 
-            else:
-                return False
-        else:
+                for b in range(self.NUMPLOTS):
+                    self.K[b].input_latest_noisy_measurement(raw[b])
+                    raw[b] = self.K[b].get_latest_estimated_measurement()
+                return raw
+
             return False
+
+        return False
 
     def getAccel(self):
         vals = self.getVals(0x3B, 6)
-        ax = int16(vals[0] << 8 | vals[1])
-        ay = int16(vals[2] << 8 | vals[3])
-        az = int16(vals[4] << 8 | vals[5])
-        return [ax / 65535., ay / 65535., az / 65535.]
+        ax = self._to_int16(vals[0], vals[1])
+        ay = self._to_int16(vals[2], vals[3])
+        az = self._to_int16(vals[4], vals[5])
+        return [ax / 65535.0, ay / 65535.0, az / 65535.0]
 
     def getTemp(self):
-        vals = self.getVals(0x41, 6)
-        t = int16(vals[0] << 8 | vals[1])
-        return t / 65535.
+        vals = self.getVals(0x41, 2)
+        t = self._to_int16(vals[0], vals[1])
+        return t / 65535.0
 
     def getGyro(self):
         vals = self.getVals(0x43, 6)
-        ax = int16(vals[0] << 8 | vals[1])
-        ay = int16(vals[2] << 8 | vals[3])
-        az = int16(vals[4] << 8 | vals[5])
-        return [ax / 65535., ay / 65535., az / 65535.]
+        ax = self._to_int16(vals[0], vals[1])
+        ay = self._to_int16(vals[2], vals[3])
+        az = self._to_int16(vals[4], vals[5])
+        return [ax / 65535.0, ay / 65535.0, az / 65535.0]
 
 
 if __name__ == "__main__":
-    from PSL import sciencelab
+    from pslab.bus import busio
 
-    I = sciencelab.connect()
-    A = connect(I.I2C)
-    t, x, y, z = I.I2C.capture(A.ADDRESS, 0x43, 6, 5000, 1000, 'int')
-    # print (t,x,y,z)
-    from pylab import *
-
-    plot(t, x)
-    plot(t, y)
-    plot(t, z)
-    show()
+    sensor = connect(busio.I2C())
+    print(sensor.getRaw())
