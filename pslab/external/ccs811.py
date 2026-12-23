@@ -160,5 +160,5 @@ class CCS811(I2CSlave):
         result = {"eCO2": eCO2, "eTVOC": eTVOC, "status": status, "error_id": error_id}
 
         if error_id > 0:
-            raise RuntimeError(self.decodeError(error_id))
+            raise RuntimeError(self.decode_error(error_id))
         return result
