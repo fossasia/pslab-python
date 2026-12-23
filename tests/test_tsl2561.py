@@ -1,5 +1,7 @@
 """TSL2561 register access through the PSLab I2C bus."""
 
+from concurrent.futures import ThreadPoolExecutor
+from threading import Event
 from unittest.mock import Mock, call
 
 import pytest
@@ -49,3 +51,66 @@ def test_configure_alternate_address(bus):
         call(0x49, b"\x81\x12"),
         call(0x49, b"\x80\x00"),
     ]
+
+
+@pytest.mark.parametrize("phase", [0, 1, 2], ids=["address", "command", "restart"])
+def test_nack_aborts_read(bus, phase):
+    i2c, device = bus
+    sensor = connect(i2c)
+    device.reset_mock()
+    device.get_ack.side_effect = [1] * phase + [0x11, 1]
+
+    with pytest.raises(OSError):
+        sensor.getRaw()
+
+    device.get_byte.assert_not_called()
+    device.get_ack.side_effect = None
+    assert sensor.getRaw() == [0, 0, 0]
+
+
+@pytest.mark.parametrize("stop_ack", [1, TimeoutError("stop")])
+def test_read_recovers_after_timeout(bus, stop_ack):
+    i2c, device = bus
+    sensor = connect(i2c)
+    device.get_ack.side_effect = [1, 1, 1, TimeoutError("read"), stop_ack]
+
+    with pytest.raises(TimeoutError, match="read"):
+        sensor.getID()
+
+    device.get_ack.side_effect = None
+    device.get_byte.return_value = 0x50
+    assert sensor.getID() == 0x50
+
+
+def test_two_sensors_share_a_bus(bus):
+    i2c, device = bus
+    first = connect(i2c)
+    second = connect(i2c, address=0x49)
+    reading = Event()
+    resume = Event()
+
+    def read_byte():
+        reading.set()
+        assert resume.wait(5)
+        return 0x50
+
+    device.get_byte.side_effect = read_byte
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        a = pool.submit(first.getID)
+        assert reading.wait(5)
+        b = pool.submit(second.getID)
+        resume.set()
+        assert a.result() == b.result() == 0x50
+
+
+def test_direct_read_recovers_after_nack(bus):
+    i2c, device = bus
+    data = bytearray(1)
+    device.get_ack.side_effect = [0x11, 1]
+    with pytest.raises(OSError):
+        i2c.readfrom_into(0x39, data)
+
+    device.get_ack.side_effect = None
+    device.get_byte.return_value = 0x50
+    i2c.readfrom_into(0x39, data)
+    assert data == b"\x50"
