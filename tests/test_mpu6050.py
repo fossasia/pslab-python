@@ -222,3 +222,33 @@ def test_kalman_filter_uses_independent_channel_lists(monkeypatch):
 
     sensor.KalmanFilter(0)
     assert sensor.K is None
+
+
+def test_i2c_slave_address_handling():
+    conn = FakeI2CConnection()
+    sensor = connect(I2CSlave(0x69, device=conn))
+    assert sensor.ADDRESS == 0x69
+    assert conn.writes[0][0] == 0x69
+
+    with pytest.raises(ValueError, match="does not match"):
+        connect(I2CSlave(0x68, device=FakeI2CConnection()), address=0x69)
+
+
+def test_failed_range_write_preserves_previous_scale():
+    legacy = LegacyI2C()
+    sensor = connect(legacy)
+    assert sensor.GR == 3
+    assert sensor.AR == 3
+
+    def fail_write(*_args, **_kwargs):
+        raise OSError("bus error")
+
+    legacy.writeBulk = fail_write
+
+    with pytest.raises(OSError):
+        sensor.setGyroRange(250)
+    assert sensor.GR == 3
+
+    with pytest.raises(OSError):
+        sensor.setAccelRange(2)
+    assert sensor.AR == 3

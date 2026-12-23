@@ -35,7 +35,17 @@ class MPU6050:
 
     def __init__(self, I2C, **args):
         self.I2C = I2C
-        self.ADDRESS = args.get("address", self.ADDRESS)
+        bound_address = getattr(I2C, "address", None)
+        if "address" in args:
+            address = args["address"]
+            if bound_address is not None and address != bound_address:
+                raise ValueError(
+                    f"Address 0x{address:02x} does not match I2CSlave "
+                    f"address 0x{bound_address:02x}"
+                )
+            self.ADDRESS = address
+        elif bound_address is not None:
+            self.ADDRESS = bound_address
         self.name = "Accel/gyro"
         self.params = {
             "powerUp": None,
@@ -96,12 +106,14 @@ class MPU6050:
         self._write_register(0x6B, 0)
 
     def setGyroRange(self, rs):
-        self.GR = self.params["setGyroRange"].index(rs)
-        self._write_register(self.GYRO_CONFIG, self.GR << 3)
+        gr = self.params["setGyroRange"].index(rs)
+        self._write_register(self.GYRO_CONFIG, gr << 3)
+        self.GR = gr
 
     def setAccelRange(self, rs):
-        self.AR = self.params["setAccelRange"].index(rs)
-        self._write_register(self.ACCEL_CONFIG, self.AR << 3)
+        ar = self.params["setAccelRange"].index(rs)
+        self._write_register(self.ACCEL_CONFIG, ar << 3)
+        self.AR = ar
 
     def getRaw(self):
         """Return scaled [Ax, Ay, Az, Temp, Gx, Gy, Gz] readings, or False."""
