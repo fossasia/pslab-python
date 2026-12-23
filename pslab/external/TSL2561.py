@@ -1,6 +1,6 @@
-'''
+"""
 Adapted from https://github.com/janheise/TSL2561
-'''
+"""
 
 from __future__ import print_function
 import time
@@ -35,67 +35,69 @@ class TSL2561:
     ADDRESS = 0x39  # addr normal
     timing = INTEGRATIONTIME_13MS
     gain = GAIN_16X
-    name = 'TSL2561 Luminosity'
+    name = "TSL2561 Luminosity"
     ADDRESS = 0x39
     NUMPLOTS = 3
-    PLOTNAMES = ['Full', 'IR', 'Visible']
+    PLOTNAMES = ["Full", "IR", "Visible"]
 
     def __init__(self, I2C, **args):
-        self.ADDRESS = args.get('address', 0x39)
+        self.ADDRESS = args.get("address", 0x39)
         self.I2C = I2C
         # set timing 101ms & 16x gain
         self.enable()
         self.wait()
-        self.I2C.writeBulk(self.ADDRESS, [0x80 | 0x01, 0x01 | 0x10])
-        # full scale luminosity
-        infra = self.I2C.readBulk(self.ADDRESS, 0x80 | 0x20 | 0x0E, 2)
-        full = self.I2C.readBulk(self.ADDRESS, 0x80 | 0x20 | 0x0C, 2)
-        full = (full[1] << 8) | full[0]
-        infra = (infra[1] << 8) | infra[0]
+        self.timing = self.INTEGRATIONTIME_101MS
+        self._write_register(self.REGISTER_TIMING, self.gain | self.timing)
+        full, infra, visible = self.getRaw()
 
         print("Full:     %04x" % full)
         print("Infrared: %04x" % infra)
-        print("Visible:  %04x" % (full - infra))
+        print("Visible:  %04x" % visible)
 
-        # self.I2C.writeBulk(self.ADDRESS,[0x80,0x00])
+        self.params = {"setGain": ["1x", "16x"], "setTiming": [0, 1, 2]}
 
-        self.params = {'setGain': ['1x', '16x'], 'setTiming': [0, 1, 2]}
+    def _write_register(self, register: int, value: int) -> None:
+        self.I2C.writeto(self.ADDRESS, bytes([self.COMMAND_BIT | register, value]))
 
-    def getID(self):
-        ID = self.I2C.readBulk(self.ADDRESS, self.REGISTER_ID, 1)
-        print(hex(ID))
-        return ID
+    def _read_register(self, register: int, size: int = 1) -> int:
+        command = self.COMMAND_BIT | register
+        if size == 2:
+            command |= 0x20  # Read both bytes in one word transaction.
+
+        data = bytearray(size)
+        self.I2C.writeto_then_readfrom(self.ADDRESS, bytes([command]), data)
+        return int.from_bytes(data, "little")
+
+    def getID(self) -> int:
+        sensor_id = self._read_register(self.REGISTER_ID)
+        print(hex(sensor_id))
+        return sensor_id
 
     def getRaw(self):
-        infra = self.I2C.readBulk(self.ADDRESS, 0x80 | 0x20 | 0x0E, 2)
-        full = self.I2C.readBulk(self.ADDRESS, 0x80 | 0x20 | 0x0C, 2)
-        if infra and full:
-            full = (full[1] << 8) | full[0]
-            infra = (infra[1] << 8) | infra[0]
-            return [full, infra, full - infra]
-        else:
-            return False
+        infra = self._read_register(0x0E, 2)
+        full = self._read_register(0x0C, 2)
+        return [full, infra, full - infra]
 
     def setGain(self, gain):
-        if (gain == '1x'):
+        if gain == "1x":
             self.gain = self.GAIN_1X
-        elif (gain == '16x'):
+        elif gain == "16x":
             self.gain = self.GAIN_16X
         else:
             self.gain = self.GAIN_0X
 
-        self.I2C.writeBulk(self.ADDRESS, [self.COMMAND_BIT | self.REGISTER_TIMING, self.gain | self.timing])
+        self._write_register(self.REGISTER_TIMING, self.gain | self.timing)
 
     def setTiming(self, timing):
-        print([13, 101, 402][timing], 'mS')
+        print([13, 101, 402][timing], "mS")
         self.timing = timing
-        self.I2C.writeBulk(self.ADDRESS, [self.COMMAND_BIT | self.REGISTER_TIMING, self.gain | self.timing])
+        self._write_register(self.REGISTER_TIMING, self.gain | self.timing)
 
     def enable(self):
-        self.I2C.writeBulk(self.ADDRESS, [self.COMMAND_BIT | self.REGISTER_CONTROL, self.CONTROL_POWERON])
+        self._write_register(self.REGISTER_CONTROL, self.CONTROL_POWERON)
 
     def disable(self):
-        self.I2C.writeBulk(self.ADDRESS, [self.COMMAND_BIT | self.REGISTER_CONTROL, self.CONTROL_POWEROFF])
+        self._write_register(self.REGISTER_CONTROL, self.CONTROL_POWEROFF)
 
     def wait(self):
         if self.timing == self.INTEGRATIONTIME_13MS:
