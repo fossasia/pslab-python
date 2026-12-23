@@ -133,15 +133,31 @@ class RoboticArm:
             A timeline with one angle per connected servo at each timestep.
             None leaves a servo unchanged. Unused CSV columns must contain null
             or be omitted in files exported by older versions.
+
+        Raises
+        ------
+        ValueError
+            If the header is invalid or a row contains missing connected-servo
+            values, surplus cells, or angles for unconnected servos.
         """
         timeline = []
+        servo_keys = [f"Servo{i + 1}" for i in range(self.MAX_SERVOS)]
+        required = {"Timestep", *servo_keys[: len(self.servos)]}
+        allowed = {"Timestep", *servo_keys}
 
         with open(filepath, mode="r", newline="") as csvfile:
             reader = csv.DictReader(csvfile)
+            header = reader.fieldnames or []
+            columns = set(header)
+            if not required <= columns <= allowed or len(columns) != len(header):
+                raise ValueError("Invalid robotic arm CSV header")
+
             for row in reader:
+                if None in row:
+                    raise ValueError("Timeline contains extra CSV values")
+
                 angles = []
-                for index in range(self.MAX_SERVOS):
-                    key = f"Servo{index + 1}"
+                for index, key in enumerate(servo_keys):
                     value = row.get(key)
                     if index >= len(self.servos):
                         if value not in (None, "null"):

@@ -113,3 +113,65 @@ def test_schedule_rejects_wrong_row_length_before_moving(timeline):
     with pytest.raises(ValueError):
         arm.run_schedule(timeline, time_step=0)
     pwm.generate.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        [],
+        ["Timestep"],
+        ["Timestep", "Servo1"],
+        ["Servo1", "Servo2"],
+        ["Timestep", "Servo1", "Servo2", "Servo2"],
+        ["Timestep", "Servo1", "Servo2", "Servo5"],
+        ["Timestep", "Servo1", "Servo2", ""],
+    ],
+)
+def test_import_rejects_invalid_header_without_data(tmp_path, header):
+    arm, _ = make_arm(2)
+    path = tmp_path / "invalid.csv"
+    with path.open("w", newline="") as stream:
+        if header:
+            csv.writer(stream).writerow(header)
+
+    with pytest.raises(ValueError, match="header"):
+        arm.import_timeline_from_csv(str(path))
+
+
+@pytest.mark.parametrize(
+    "header, row",
+    [
+        (["Timestep", "Servo1", "Servo2"], [0, 10, 20, 30]),
+        (
+            ["Timestep", "Servo1", "Servo2", "Servo3", "Servo4"],
+            [0, 10, 20, "null", "null", 90],
+        ),
+        (["Timestep", "Servo1", "Servo2", "Servo5"], [0, 10, 20, 90]),
+        (["Timestep", "Servo1", "Servo2"], [0, 10, 20, ""]),
+    ],
+)
+def test_import_rejects_surplus_angles(tmp_path, header, row):
+    arm, pwm = make_arm(2)
+    path = tmp_path / "surplus.csv"
+    with path.open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(header)
+        writer.writerow(row)
+
+    with pytest.raises(ValueError, match="header|extra"):
+        arm.import_timeline_from_csv(str(path))
+    pwm.generate.assert_not_called()
+
+
+@pytest.mark.parametrize("count", [0, 1, 2, 3, 4])
+def test_import_accepts_short_header_and_reordered_columns(tmp_path, count):
+    arm, _ = make_arm(count)
+    path = tmp_path / "short.csv"
+    header = [f"Servo{i + 1}" for i in reversed(range(count))] + ["Timestep"]
+    angles = list(range(10, 10 + count))
+    with path.open("w", newline="") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(header)
+        writer.writerow(list(reversed(angles)) + [0])
+
+    assert arm.import_timeline_from_csv(str(path)) == [angles]
