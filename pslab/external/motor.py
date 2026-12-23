@@ -89,18 +89,23 @@ class RoboticArm:
             )
         self.servos = servos
 
-    def run_schedule(self, timeline: List[List[int]], time_step: float = 1.0) -> None:
+    def run_schedule(
+        self, timeline: List[List[Union[int, None]]], time_step: float = 1.0
+    ) -> None:
         """Run a time-based schedule to move servos.
 
         Parameters
         ----------
-        timeline : List[List[int]]
-            A list of timesteps,where each sublist represents one timestep,
-            with angles corresponding to each servo.
+        timeline : List[List[Union[int, None]]]
+            A list of timesteps, where each sublist represents one timestep,
+            with angles corresponding to each servo. None leaves a servo unchanged.
 
         time_step : float, optional
             Delay in seconds between each timestep. Default is 1.0.
         """
+        if not timeline:
+            return
+
         if len(timeline[0]) != len(self.servos):
             raise ValueError("Each timestep must specify an angle for every servo")
 
@@ -114,7 +119,7 @@ class RoboticArm:
                     s.angle = tl[i]
             time.sleep(time_step)
 
-    def import_timeline_from_csv(self, filepath: str) -> List[List[int]]:
+    def import_timeline_from_csv(self, filepath: str) -> List[List[Union[int, None]]]:
         """Import timeline from a CSV file.
 
         Parameters
@@ -124,17 +129,42 @@ class RoboticArm:
 
         Returns
         -------
-        List[List[int]]
-            A timeline consisting of servo angle values per timestep.
+        List[List[Union[int, None]]]
+            A timeline with one angle per connected servo at each timestep.
+            None leaves a servo unchanged. Unused CSV columns must contain null
+            or be omitted in files exported by older versions.
+
+        Raises
+        ------
+        ValueError
+            If the header is invalid or a row contains missing connected-servo
+            values, surplus cells, or angles for unconnected servos.
         """
         timeline = []
+        servo_keys = [f"Servo{i + 1}" for i in range(self.MAX_SERVOS)]
+        required = {"Timestep", *servo_keys[: len(self.servos)]}
+        allowed = {"Timestep", *servo_keys}
 
         with open(filepath, mode="r", newline="") as csvfile:
             reader = csv.DictReader(csvfile)
+            header = reader.fieldnames or []
+            columns = set(header)
+            if not required <= columns <= allowed or len(columns) != len(header):
+                raise ValueError("Invalid robotic arm CSV header")
+
             for row in reader:
+                if None in row:
+                    raise ValueError("Timeline contains extra CSV values")
+
                 angles = []
-                for key in ["Servo1", "Servo2", "Servo3", "Servo4"]:
-                    value = row[key]
+                for index, key in enumerate(servo_keys):
+                    value = row.get(key)
+                    if index >= len(self.servos):
+                        if value not in (None, "null"):
+                            raise ValueError(f"Timeline specifies an absent {key}")
+                        continue
+                    if value is None:
+                        raise ValueError(f"Timeline is missing a value for {key}")
                     if value == "null":
                         angles.append(None)
                     else:
@@ -151,12 +181,16 @@ class RoboticArm:
         Parameters
         ----------
         timeline : List[List[Union[int, None]]]
-            A list of timesteps where each sublist contains servo angles.
+            A list of timesteps where each sublist contains one angle per servo.
+            Unused servo columns are padded with null for CSV compatibility.
 
         folderpath : str
             Directory path where the CSV file will be saved. The filename
             will include a timestamp to ensure uniqueness.
         """
+        if any(len(row) != len(self.servos) for row in timeline):
+            raise ValueError("Each timestep must specify an angle for every servo")
+
         timestamp = datetime.now().strftime("%Y-%m-%d_%H-%M-%S")
         filename = f"Robotic_Arm{timestamp}.csv"
         filepath = os.path.join(folderpath, filename)
@@ -166,4 +200,5 @@ class RoboticArm:
             writer.writerow(["Timestep", "Servo1", "Servo2", "Servo3", "Servo4"])
             for i, row in enumerate(timeline):
                 pos = ["null" if val is None else val for val in row]
+                pos.extend(["null"] * (self.MAX_SERVOS - len(row)))
                 writer.writerow([i] + pos)
