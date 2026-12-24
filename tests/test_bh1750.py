@@ -96,6 +96,8 @@ def test_read_recovers_after_communication_error(bus, failure):
     sensor.setRange("1000mLx")
     device.reset_mock()
     error = TimeoutError("communication timed out")
+    if failure == "data_and_stop":
+        error = OSError("read failed")
     device.get_byte.side_effect = (
         [error] if failure in ("data", "data_and_stop") else [1, 32]
     )
@@ -103,17 +105,15 @@ def test_read_recovers_after_communication_error(bus, failure):
         "data": [1, 1],
         "data_ack": [1, error, 1],
         "stop": [1, 1, 1, error],
-        "data_and_stop": [1, error],
+        "data_and_stop": [1, TimeoutError("stop")],
     }[failure]
 
-    with pytest.raises(TimeoutError, match="communication timed out"):
+    with pytest.raises(type(error), match=str(error)):
         sensor.getRaw()
 
-    assert device.mock_calls[-3:] == [
-        call.send_byte(CP.I2C_HEADER),
-        call.send_byte(CP.I2C_STOP),
-        call.get_ack(),
-    ]
+    device.disconnect.assert_called_once_with()
+    assert device.mock_calls[-1] == call.disconnect()
+    device.connect()
     assert i2c._mode is None
     assert not i2c._running
     device.reset_mock()
