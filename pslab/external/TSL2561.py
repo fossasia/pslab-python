@@ -46,10 +46,13 @@ class TSL2561:
         # set timing 101ms & 16x gain
         self.enable()
         self.wait()
-        self.I2C.writeBulk(self.ADDRESS, [0x80 | 0x01, 0x01 | 0x10])
+        self._write_register(
+            self.REGISTER_TIMING, self.INTEGRATIONTIME_101MS | self.GAIN_16X
+        )
+        self.timing = self.INTEGRATIONTIME_101MS
         # full scale luminosity
-        infra = self.I2C.readBulk(self.ADDRESS, 0x80 | 0x20 | 0x0E, 2)
-        full = self.I2C.readBulk(self.ADDRESS, 0x80 | 0x20 | 0x0C, 2)
+        infra = self._read_register(0x20 | 0x0E, 2)
+        full = self._read_register(0x20 | 0x0C, 2)
         full = (full[1] << 8) | full[0]
         infra = (infra[1] << 8) | infra[0]
 
@@ -57,18 +60,33 @@ class TSL2561:
         print("Infrared: %04x" % infra)
         print("Visible:  %04x" % (full - infra))
 
-        # self.I2C.writeBulk(self.ADDRESS,[0x80,0x00])
-
         self.params = {'setGain': ['1x', '16x'], 'setTiming': [0, 1, 2]}
 
+    def _write_register(self, register, value):
+        data = [self.COMMAND_BIT | register, value]
+        write = getattr(self.I2C, "writeto", None)
+        if write is None:
+            self.I2C.writeBulk(self.ADDRESS, data)
+        else:
+            write(self.ADDRESS, bytes(data))
+
+    def _read_register(self, register, length):
+        command = self.COMMAND_BIT | register
+        read = getattr(self.I2C, "writeto_then_readfrom", None)
+        if read is None:
+            return self.I2C.readBulk(self.ADDRESS, command, length)
+
+        data = bytearray(length)
+        read(self.ADDRESS, bytes([command]), data)
+        return data
+
     def getID(self):
-        ID = self.I2C.readBulk(self.ADDRESS, self.REGISTER_ID, 1)
-        print(hex(ID))
-        return ID
+        data = self._read_register(self.REGISTER_ID, 1)
+        return data[0] if data else False
 
     def getRaw(self):
-        infra = self.I2C.readBulk(self.ADDRESS, 0x80 | 0x20 | 0x0E, 2)
-        full = self.I2C.readBulk(self.ADDRESS, 0x80 | 0x20 | 0x0C, 2)
+        infra = self._read_register(0x20 | 0x0E, 2)
+        full = self._read_register(0x20 | 0x0C, 2)
         if infra and full:
             full = (full[1] << 8) | full[0]
             infra = (infra[1] << 8) | infra[0]
@@ -84,18 +102,18 @@ class TSL2561:
         else:
             self.gain = self.GAIN_0X
 
-        self.I2C.writeBulk(self.ADDRESS, [self.COMMAND_BIT | self.REGISTER_TIMING, self.gain | self.timing])
+        self._write_register(self.REGISTER_TIMING, self.gain | self.timing)
 
     def setTiming(self, timing):
         print([13, 101, 402][timing], 'mS')
         self.timing = timing
-        self.I2C.writeBulk(self.ADDRESS, [self.COMMAND_BIT | self.REGISTER_TIMING, self.gain | self.timing])
+        self._write_register(self.REGISTER_TIMING, self.gain | self.timing)
 
     def enable(self):
-        self.I2C.writeBulk(self.ADDRESS, [self.COMMAND_BIT | self.REGISTER_CONTROL, self.CONTROL_POWERON])
+        self._write_register(self.REGISTER_CONTROL, self.CONTROL_POWERON)
 
     def disable(self):
-        self.I2C.writeBulk(self.ADDRESS, [self.COMMAND_BIT | self.REGISTER_CONTROL, self.CONTROL_POWEROFF])
+        self._write_register(self.REGISTER_CONTROL, self.CONTROL_POWEROFF)
 
     def wait(self):
         if self.timing == self.INTEGRATIONTIME_13MS:
