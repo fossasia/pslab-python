@@ -49,6 +49,7 @@ class TSL2561:
         self._write_register(
             self.REGISTER_TIMING, self.INTEGRATIONTIME_101MS | self.GAIN_16X
         )
+        self.timing = self.INTEGRATIONTIME_101MS
         # full scale luminosity
         infra = self._read_register(0x20 | 0x0E, 2)
         full = self._read_register(0x20 | 0x0C, 2)
@@ -80,7 +81,8 @@ class TSL2561:
         return data
 
     def getID(self):
-        return self._read_register(self.REGISTER_ID, 1)[0]
+        data = self._read_register(self.REGISTER_ID, 1)
+        return data[0] if data else False
 
     def getRaw(self):
         infra = self._read_register(0x20 | 0x0E, 2)

@@ -29,8 +29,10 @@ Get gyro reading from BNO055 using adafruit_bno055, board(just a wrapper for bus
 """
 
 import time
+from contextlib import suppress
 from enum import Enum
 from itertools import zip_longest
+from threading import Lock
 from typing import List, Union, Optional
 
 from pslab.bus.i2c import _I2CPrimitive
@@ -69,6 +71,7 @@ class I2C(_I2CPrimitive):
         super().__init__(device)
         self._init()
         self._configure(frequency)
+        self._transaction_lock = Lock()
 
     def deinit(self) -> None:
         """Just a dummy method."""
@@ -90,7 +93,8 @@ class I2C(_I2CPrimitive):
         addrs : list of int
             List of 7-bit addresses on which slave devices replied.
         """
-        return self._scan(0x08, 0x77)
+        with self._transaction_lock:
+            return self._scan(0x08, 0x77)
 
     def try_lock(self) -> bool:  # pylint: disable=no-self-use
         """Just a dummy method."""
@@ -118,9 +122,10 @@ class I2C(_I2CPrimitive):
         """
         end = len(buffer) if end is None else end
         bytes_to_read = end - start
-        self._start(address, 1)
-        buffer[start:end] = self._read(bytes_to_read)
-        self._stop()
+        with self._transaction_lock:
+            self._start(address, 1)
+            buffer[start:end] = self._read(bytes_to_read)
+            self._stop()
 
     def writeto(
         self,
@@ -148,11 +153,12 @@ class I2C(_I2CPrimitive):
         """
         end = len(buffer) if end is None else end
 
-        if stop:
-            self._write_bulk(address, buffer[start:end])
-        else:
-            self._start(address, 0)
-            self._send(buffer[start:end])
+        with self._transaction_lock:
+            if stop:
+                self._write_bulk(address, buffer[start:end])
+            else:
+                self._start(address, 0)
+                self._send(buffer[start:end])
 
     def writeto_then_readfrom(
         self,
@@ -187,11 +193,18 @@ class I2C(_I2CPrimitive):
         out_end = len(buffer_out) if out_end is None else out_end
         in_end = len(buffer_in) if in_end is None else in_end
         bytes_to_read = in_end - in_start
-        self._start(address, 0)
-        self._send(buffer_out[out_start:out_end])
-        self._restart(address, 1)
-        buffer_in[in_start:in_end] = self._read(bytes_to_read)
-        self._stop()
+        with self._transaction_lock:
+            self._start(address, 0)
+            try:
+                self._send(buffer_out[out_start:out_end])
+                self._restart(address, 1)
+                buffer_in[in_start:in_end] = self._read(bytes_to_read)
+            except Exception:
+                # Preserve the transfer error if the transport also fails on STOP.
+                with suppress(Exception):
+                    self._stop()
+                raise
+            self._stop()
 
 
 class SPI(_SPIPrimitive):
