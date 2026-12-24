@@ -71,13 +71,16 @@ class ConnectionHandler(ABC):
         ...
 
     def get_byte(self) -> int:
-        """Read a single one-byte of integer value.
+        """Read one byte, raising TimeoutError if no data arrives.
 
         Returns
         -------
         int
         """
-        return int.from_bytes(self.read(1), byteorder="little")
+        data = self.read(1)
+        if not data:
+            raise TimeoutError("Timed out waiting for a byte")
+        return data[0]
 
     def get_int(self) -> int:
         """Read a single two-byte integer value.
