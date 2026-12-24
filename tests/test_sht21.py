@@ -128,6 +128,8 @@ def test_failed_transfer_releases_bus(bus, failure):
     sensor = connect(i2c)
     device.reset_mock()
     read_error = TimeoutError("read timed out")
+    if failure in ("read_and_stop", "start_and_stop"):
+        read_error = OSError("transfer failed")
     stop_error = TimeoutError("STOP timed out")
     device.get_byte.side_effect = (
         [read_error] if failure in ("read", "read_and_stop") else [0x80, 0x00, 0x23]
@@ -153,11 +155,18 @@ def test_failed_transfer_releases_bus(bus, failure):
         assert "acknowledge" in str(caught.value)
         device.get_byte.assert_not_called()
 
-    assert device.mock_calls[-3:] == [
-        call.send_byte(CP.I2C_HEADER),
-        call.send_byte(CP.I2C_STOP),
-        call.get_ack(),
-    ]
+    if failure == "nack":
+        assert device.mock_calls[-3:] == [
+            call.send_byte(CP.I2C_HEADER),
+            call.send_byte(CP.I2C_STOP),
+            call.get_ack(),
+        ]
+        device.disconnect.assert_not_called()
+    else:
+        device.disconnect.assert_called_once_with()
+        assert device.mock_calls[-1] == call.disconnect()
+        device.connect()
+
     assert i2c._mode is None
     assert not i2c._running
     device.get_ack.side_effect = None

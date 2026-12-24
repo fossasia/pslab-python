@@ -29,8 +29,10 @@ Get gyro reading from BNO055 using adafruit_bno055, board(just a wrapper for bus
 """
 
 import time
+from contextlib import contextmanager, suppress
 from enum import Enum
 from itertools import zip_longest
+from threading import Lock, current_thread
 from typing import List, Union, Optional
 
 from pslab.bus.i2c import _I2CPrimitive
@@ -47,8 +49,19 @@ ReadableBuffer = Union[bytes, bytearray, memoryview]
 WriteableBuffer = Union[bytearray, memoryview]
 
 
+class _I2CState:
+    """Coordinate adapters sharing a single connection."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self.owner = None
+
+
 class I2C(_I2CPrimitive):
     """Busio I2C Class for CircuitPython Compatibility.
+
+    A timeout closes the connection to discard late responses. Reconnect the
+    device before retrying.
 
     Parameters
     ----------
@@ -67,8 +80,10 @@ class I2C(_I2CPrimitive):
     ):
         # 125 kHz is as low as the PSLab can go.
         super().__init__(device)
-        self._init()
-        self._configure(frequency)
+        self._state = vars(self._device).setdefault("_busio_i2c", _I2CState())
+        with self._transfer():
+            self._init()
+            self._configure(frequency)
 
     def deinit(self) -> None:
         """Just a dummy method."""
@@ -90,7 +105,8 @@ class I2C(_I2CPrimitive):
         addrs : list of int
             List of 7-bit addresses on which slave devices replied.
         """
-        return self._scan(0x08, 0x77)
+        with self._transfer():
+            return self._scan(0x08, 0x77)
 
     def try_lock(self) -> bool:  # pylint: disable=no-self-use
         """Just a dummy method."""
@@ -99,6 +115,51 @@ class I2C(_I2CPrimitive):
     def unlock(self) -> None:
         """Just a dummy method."""
         pass
+
+    @contextmanager
+    def _transfer(self, *, continuation=False):
+        """Reserve a no-stop transfer for the adapter and thread that started it."""
+        with self._state.lock:
+            owner = self._state.owner
+            if owner and (not continuation or owner != (self, current_thread())):
+                raise RuntimeError("Another I2C transfer is active")
+            try:
+                yield
+            except TimeoutError:
+                # A late ACK could be mistaken for the next command's response.
+                self._state.owner = None
+                self._running = False
+                self._mode = None
+                with suppress(OSError, RuntimeError):
+                    self._device.disconnect()
+                raise
+
+    @contextmanager
+    def _transaction(self, address: int, mode: int, *, stop: bool = True):
+        """Use a repeated START when continuing a no-stop write."""
+        with self._transfer(continuation=True):
+            if self._mode is not None and self._state.owner is None:
+                raise RuntimeError("An I2C transaction is already active")
+            start = self._restart if self._state.owner else self._start
+            self._state.owner = None
+            try:
+                if start(address, mode):
+                    raise OSError(f"Address 0x{address:02x} not acknowledged")
+                yield
+            except TimeoutError:
+                raise
+            except BaseException as error:
+                try:
+                    self._stop()
+                except (OSError, RuntimeError) as cleanup_error:
+                    with suppress(OSError, RuntimeError):
+                        self._device.disconnect()
+                    raise error from cleanup_error
+                raise
+            if stop:
+                self._stop()
+            else:
+                self._state.owner = (self, current_thread())
 
     def readfrom_into(
         self, address: int, buffer: WriteableBuffer, *, start: int = 0, end: int = None
@@ -118,22 +179,8 @@ class I2C(_I2CPrimitive):
         """
         end = len(buffer) if end is None else end
         bytes_to_read = end - start
-        ackstat = self._start(address, 1)
-        try:
-            if ackstat:
-                raise OSError(
-                    f"I2C device at 0x{address:02X} did not acknowledge read."
-                )
+        with self._transaction(address, 1):
             buffer[start:end] = self._read(bytes_to_read)
-        except BaseException as read_error:
-            try:
-                self._stop()
-            except Exception as stop_error:
-                # Preserve the transfer error if cleanup fails as well.
-                raise read_error from stop_error
-            raise
-        else:
-            self._stop()
 
     def writeto(
         self,
@@ -161,11 +208,12 @@ class I2C(_I2CPrimitive):
         """
         end = len(buffer) if end is None else end
 
-        if stop:
-            self._write_bulk(address, buffer[start:end])
+        if stop and self._state.owner is None:
+            with self._transfer():
+                self._write_bulk(address, buffer[start:end])
         else:
-            self._start(address, 0)
-            self._send(buffer[start:end])
+            with self._transaction(address, 0, stop=stop):
+                self._send(buffer[start:end])
 
     def writeto_then_readfrom(
         self,
@@ -200,11 +248,13 @@ class I2C(_I2CPrimitive):
         out_end = len(buffer_out) if out_end is None else out_end
         in_end = len(buffer_in) if in_end is None else in_end
         bytes_to_read = in_end - in_start
-        self._start(address, 0)
-        self._send(buffer_out[out_start:out_end])
-        self._restart(address, 1)
-        buffer_in[in_start:in_end] = self._read(bytes_to_read)
-        self._stop()
+        with self._transaction(address, 0):
+            for byte in buffer_out[out_start:out_end]:
+                if self._send_byte(byte):
+                    raise OSError(f"Device 0x{address:02x} rejected data")
+            if self._restart(address, 1):
+                raise OSError(f"Read address 0x{address:02x} not acknowledged")
+            buffer_in[in_start:in_end] = self._read(bytes_to_read)
 
 
 class SPI(_SPIPrimitive):
