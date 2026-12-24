@@ -124,6 +124,19 @@ def test_receive_failure(mock_serial, byte_reader):
         byte_reader.get_byte()
 
 
+@pytest.mark.parametrize("method, size", [("get_int", 2), ("get_long", 4)])
+def test_integer_reads(mock_serial, byte_reader, method, size):
+    read = getattr(byte_reader, method)
+    data = bytes(range(1, size + 1))
+    for length in range(size):
+        mock_serial().read.return_value = data[:length]
+        with pytest.raises(TimeoutError):
+            read()
+
+    mock_serial().read.return_value = data
+    assert read() == int.from_bytes(data, "little")
+
+
 def test_get_integer_unsupported_size(mock_serial, mock_handler):
     with pytest.raises(ValueError):
         mock_handler._get_integer_type(size=3)
