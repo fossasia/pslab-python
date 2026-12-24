@@ -114,3 +114,31 @@ def test_direct_read_recovers_after_nack(bus):
     device.get_byte.return_value = 0x50
     i2c.readfrom_into(0x39, data)
     assert data == b"\x50"
+
+
+def test_no_stop_write_recovers_after_nack(bus):
+    i2c, device = bus
+    device.get_ack.side_effect = [0x11, 1]
+    with pytest.raises(OSError):
+        i2c.writeto(0x39, b"\x8a", stop=False)
+
+    device.get_ack.side_effect = None
+    i2c.readfrom_into(0x39, bytearray(1))
+
+
+def test_no_stop_write_recovers_after_send_error(bus):
+    i2c, device = bus
+    device.send_byte.side_effect = [None] * 3 + [TimeoutError("send"), None, None]
+    with pytest.raises(TimeoutError, match="send"):
+        i2c.writeto(0x39, b"\x8a", stop=False)
+
+    device.send_byte.side_effect = None
+    i2c.readfrom_into(0x39, bytearray(1))
+
+
+def test_no_stop_write_leaves_transfer_open(bus):
+    i2c, device = bus
+    device.reset_mock()
+    i2c.writeto(0x39, b"\x8a", stop=False)
+    device.get_ack.assert_called_once_with()
+    assert device.send_byte.call_args == call(0x8A)

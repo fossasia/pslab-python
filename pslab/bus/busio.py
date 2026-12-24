@@ -105,7 +105,7 @@ class I2C(_I2CPrimitive):
         pass
 
     @contextmanager
-    def _transaction(self, address: int, mode: int):
+    def _transaction(self, address: int, mode: int, *, stop: bool = True):
         """Keep a complete transfer together, including STOP on failure."""
         with self._transfer_lock:
             nack = self._start(address, mode)
@@ -118,7 +118,8 @@ class I2C(_I2CPrimitive):
                 with suppress(OSError, RuntimeError):
                     self._stop()
                 raise
-            self._stop()
+            if stop:
+                self._stop()
 
     def readfrom_into(
         self, address: int, buffer: WriteableBuffer, *, start: int = 0, end: int = None
@@ -167,11 +168,11 @@ class I2C(_I2CPrimitive):
         """
         end = len(buffer) if end is None else end
 
-        with self._transfer_lock:
-            if stop:
+        if stop:
+            with self._transfer_lock:
                 self._write_bulk(address, buffer[start:end])
-            else:
-                self._start(address, 0)
+        else:
+            with self._transaction(address, 0, stop=False):
                 self._send(buffer[start:end])
 
     def writeto_then_readfrom(
