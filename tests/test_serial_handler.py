@@ -9,6 +9,7 @@ from pslab.connection import SerialHandler, autoconnect, detect
 VERSION = b"PSLab V6\n"
 PORT = "mock_port"
 PORT2 = "mock_port_2"
+INVALID_PORT = "invalid_port"
 
 
 @pytest.fixture
@@ -32,12 +33,17 @@ def handler(mock_serial):
 
 
 def test_detect(discovery, mock_serial):
-    discovery.return_value = [ListPortInfo(device=PORT), ListPortInfo(device=PORT2)]
+    discovery.return_value = [
+        ListPortInfo(device=port) for port in (PORT, INVALID_PORT, PORT2)
+    ]
+    mock_serial.read.side_effect = [VERSION, b"bad reply", VERSION]
 
     devices = detect()
 
     assert [device.port for device in devices] == [PORT, PORT2]
-    assert mock_serial.close.call_count == 2
+    assert mock_serial.open.call_count == 3
+    assert mock_serial.read.call_args_list == [call(len(VERSION))] * 3
+    assert mock_serial.close.call_count >= 3
 
 
 def test_autoconnect_opens_detected_port(discovery, mock_serial):
@@ -75,8 +81,10 @@ def test_connect_closes_port_on_bad_version(mock_serial, handler):
     mock_serial.close.assert_called_once()
 
 
-def test_get_version(mock_serial, handler):
-    assert handler.get_version() == VERSION.decode("utf-8")
+@pytest.mark.parametrize("response", [b"PSLab V5\n", b"PSLab V6\n"])
+def test_get_version(mock_serial, handler, response):
+    mock_serial.read.return_value = response
+    assert handler.get_version() == response.decode("utf-8")
     assert mock_serial.write.call_args_list == [call(CP.COMMON), call(CP.GET_VERSION)]
     mock_serial.read.assert_called_once_with(len(VERSION))
 
