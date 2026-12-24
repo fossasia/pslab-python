@@ -19,6 +19,8 @@ Connect to the PSLab's built-in DS1307 RTC:
 """
 
 import logging
+from contextlib import contextmanager, suppress
+from threading import Lock, current_thread
 from typing import List
 
 import pslab.protocol as CP
@@ -30,6 +32,14 @@ __all__ = (
     "I2CSlave",
 )
 logger = logging.getLogger(__name__)
+
+
+class _I2CState:
+    """Coordinate adapters sharing a single connection."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self.owner = None
 
 
 class _I2CPrimitive:
@@ -56,8 +66,27 @@ class _I2CPrimitive:
 
     def __init__(self, device: ConnectionHandler | None = None):
         self._device = device if device is not None else autoconnect()
+        self._state = vars(self._device).setdefault("_busio_i2c", _I2CState())
         self._running = False
         self._mode = None
+
+    @contextmanager
+    def _transfer(self, *, continuation=False):
+        """Reserve a no-stop transfer for the adapter and thread that started it."""
+        with self._state.lock:
+            owner = self._state.owner
+            if owner and (not continuation or owner != (self, current_thread())):
+                raise RuntimeError("Another I2C transfer is active")
+            try:
+                yield
+            except TimeoutError:
+                # A late ACK could be mistaken for the next command's response.
+                self._state.owner = None
+                self._running = False
+                self._mode = None
+                with suppress(OSError, RuntimeError):
+                    self._device.disconnect()
+                raise
 
     def _init(self):
         self._device.send_byte(CP.I2C_HEADER)
@@ -432,6 +461,8 @@ class _I2CPrimitive:
         self._device.send_byte(register_address)
         self._device.send_byte(bytes_to_read)
         data = self._device.read(bytes_to_read)
+        if len(data) != bytes_to_read:
+            raise TimeoutError("Incomplete I2C read")
         self._device.get_ack()
 
         return bytearray(data)
@@ -451,7 +482,8 @@ class I2CMaster(_I2CPrimitive):
 
     def __init__(self, device: ConnectionHandler | None = None):
         super().__init__(device)
-        self._init()
+        with self._transfer():
+            self._init()
         self.configure(125e3)  # 125 kHz is as low as the PSLab can go.
 
     def configure(self, frequency: float):
@@ -467,7 +499,8 @@ class I2CMaster(_I2CPrimitive):
         ValueError
             If given frequency is not supported by PSLab board.
         """
-        self._configure(frequency)
+        with self._transfer():
+            self._configure(frequency)
 
     def scan(self) -> List[int]:
         """Scan I2C port for connected devices.
@@ -521,8 +554,9 @@ class I2CSlave(_I2CPrimitive):
         response : bool
             True is slave responded, False otherwise.
         """
-        response = self._start(self.address, self._WRITE)
-        self._stop()
+        with self._transfer():
+            response = self._start(self.address, self._WRITE)
+            self._stop()
 
         return response == self._ACK
 
@@ -550,7 +584,8 @@ class I2CSlave(_I2CPrimitive):
         data : bytearray
             Read data as a bytearray.
         """
-        return self._read_bulk(self.address, bytes_to_read, register_address)
+        with self._transfer():
+            return self._read_bulk(self.address, bytes_to_read, register_address)
 
     def read_byte(self, register_address: int = 0x0) -> int:
         """Read a single byte from the I2C slave.
@@ -625,7 +660,8 @@ class I2CSlave(_I2CPrimitive):
         """
         register_address = bytearray(CP.Byte.pack(register_address))
         bytes_to_write = bytearray(bytes_to_write)
-        self._write_bulk(self.address, register_address + bytes_to_write)
+        with self._transfer():
+            self._write_bulk(self.address, register_address + bytes_to_write)
 
     def write_byte(self, data: int, register_address: int = 0x0):
         """Write a single byte to the I2C slave.

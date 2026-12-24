@@ -83,17 +83,27 @@ class MPU925x:
         """Set the gyroscope range in degrees per second."""
         index = self.params["setGyroRange"].index(rs)
         with self._lock:
-            self._write(self.ADDRESS, self.GYRO_CONFIG, index << 3)
+            try:
+                self._write(self.ADDRESS, self.GYRO_CONFIG, index << 3)
+            except TimeoutError:
+                self.GR = None
+                raise
             self.GR = index
 
     def setAccelRange(self, rs):
         """Set the accelerometer range in g."""
         index = self.params["setAccelRange"].index(rs)
         with self._lock:
-            self._write(self.ADDRESS, self.ACCEL_CONFIG, index << 3)
+            try:
+                self._write(self.ADDRESS, self.ACCEL_CONFIG, index << 3)
+            except TimeoutError:
+                self.AR = None
+                raise
             self.AR = index
 
     def _sample(self):
+        if self.AR is None or self.GR is None:
+            raise RuntimeError("Reapply the sensor range after a write timeout")
         vals = self.getVals(0x3B, 14)
         if len(vals) != 14:
             return False

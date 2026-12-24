@@ -8,6 +8,7 @@ import pytest
 
 import pslab.protocol as CP
 from pslab.bus import busio
+from pslab.bus.i2c import I2CMaster, I2CSlave
 from pslab.connection import ConnectionHandler
 from pslab.external.MPU925x import connect
 
@@ -173,3 +174,60 @@ def test_failed_calibration_keeps_filters(bus, failure):
     with pytest.raises(failure):
         sensor.KalmanFilter(1)
     assert sensor.K is previous
+
+
+@pytest.mark.parametrize("size", [1, 2])
+def test_short_data_read_does_not_consume_late_byte(bus, size):
+    i2c, device = bus
+    sensor = connect(i2c)
+    device.reset_mock()
+    device.get_byte.side_effect = lambda: ConnectionHandler.get_byte(device)
+    device.read.side_effect = [b"", bytes([0x71])]
+
+    with pytest.raises(TimeoutError):
+        sensor.getVals(0x75, size)
+
+    device.read.assert_called_once_with(1)
+    assert device.get_ack.call_count == 3
+    device.disconnect.assert_called_once_with()
+
+
+def test_slave_respects_open_write(bus):
+    i2c, device = bus
+    slave = I2CSlave(0x68, device)
+    i2c.writeto(0x68, bytes([0x75]), stop=False)
+    device.reset_mock()
+    for operation in (
+        slave.ping,
+        slave.read_byte,
+        lambda: slave.write_byte(1),
+        lambda: I2CMaster(device),
+    ):
+        with pytest.raises(RuntimeError):
+            operation()
+    assert not device.mock_calls
+
+    device.get_byte.return_value = 0x71
+    i2c.readfrom_into(0x68, bytearray(1))
+    assert slave.ping()
+
+
+@pytest.mark.parametrize("setter, value", [("setAccelRange", 4), ("setGyroRange", 250)])
+def test_range_timeout_requires_reconfiguration(bus, setter, value):
+    i2c, device = bus
+    sensor = connect(i2c)
+    set_range = getattr(sensor, setter)
+    device.get_ack.side_effect = TimeoutError()
+    with pytest.raises(TimeoutError):
+        set_range(value)
+
+    device.get_ack.side_effect = None
+    device.connect()
+    device.get_byte.return_value = 0
+    with pytest.raises(RuntimeError, match="range"):
+        sensor.getRaw()
+
+    set_range(value)
+    device.get_byte.side_effect = pack(">7h", 8192, 0, 0, 0, 131, 0, 0)
+    sample = sensor.getRaw()
+    assert sample[0 if setter == "setAccelRange" else 4] == 1

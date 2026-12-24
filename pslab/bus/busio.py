@@ -32,7 +32,7 @@ import time
 from contextlib import contextmanager, suppress
 from enum import Enum
 from itertools import zip_longest
-from threading import Lock, current_thread
+from threading import current_thread
 from typing import List, Union, Optional
 
 from pslab.bus.i2c import _I2CPrimitive
@@ -47,14 +47,6 @@ __all__ = (
 )
 ReadableBuffer = Union[bytes, bytearray, memoryview]
 WriteableBuffer = Union[bytearray, memoryview]
-
-
-class _I2CState:
-    """Coordinate adapters sharing a single connection."""
-
-    def __init__(self):
-        self.lock = Lock()
-        self.owner = None
 
 
 class I2C(_I2CPrimitive):
@@ -80,7 +72,6 @@ class I2C(_I2CPrimitive):
     ):
         # 125 kHz is as low as the PSLab can go.
         super().__init__(device)
-        self._state = vars(self._device).setdefault("_busio_i2c", _I2CState())
         with self._transfer():
             self._init()
             self._configure(frequency)
@@ -105,8 +96,7 @@ class I2C(_I2CPrimitive):
         addrs : list of int
             List of 7-bit addresses on which slave devices replied.
         """
-        with self._transfer():
-            return self._scan(0x08, 0x77)
+        return self._scan(0x08, 0x77)
 
     def try_lock(self) -> bool:  # pylint: disable=no-self-use
         """Just a dummy method."""
@@ -115,24 +105,6 @@ class I2C(_I2CPrimitive):
     def unlock(self) -> None:
         """Just a dummy method."""
         pass
-
-    @contextmanager
-    def _transfer(self, *, continuation=False):
-        """Reserve a no-stop transfer for the adapter and thread that started it."""
-        with self._state.lock:
-            owner = self._state.owner
-            if owner and (not continuation or owner != (self, current_thread())):
-                raise RuntimeError("Another I2C transfer is active")
-            try:
-                yield
-            except TimeoutError:
-                # A late ACK could be mistaken for the next command's response.
-                self._state.owner = None
-                self._running = False
-                self._mode = None
-                with suppress(OSError, RuntimeError):
-                    self._device.disconnect()
-                raise
 
     @contextmanager
     def _transaction(self, address: int, mode: int, *, stop: bool = True):
