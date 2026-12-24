@@ -5,6 +5,7 @@ from threading import Lock
 
 from numpy import std
 
+from pslab.bus.busio import I2CNackError
 from pslab.external.Kalman import KalmanFilter
 
 
@@ -85,7 +86,9 @@ class MPU925x:
         with self._lock:
             try:
                 self._write(self.ADDRESS, self.GYRO_CONFIG, index << 3)
-            except TimeoutError:
+            except I2CNackError:
+                raise
+            except Exception:
                 self.GR = None
                 raise
             self.GR = index
@@ -96,14 +99,16 @@ class MPU925x:
         with self._lock:
             try:
                 self._write(self.ADDRESS, self.ACCEL_CONFIG, index << 3)
-            except TimeoutError:
+            except I2CNackError:
+                raise
+            except Exception:
                 self.AR = None
                 raise
             self.AR = index
 
     def _sample(self):
         if self.AR is None or self.GR is None:
-            raise RuntimeError("Reapply the sensor range after a write timeout")
+            raise RuntimeError("Reapply the sensor range after a failed write")
         vals = self.getVals(0x3B, 14)
         if len(vals) != 14:
             return False

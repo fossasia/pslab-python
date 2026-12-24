@@ -337,7 +337,7 @@ class _I2CPrimitive:
         for byte in bytes_to_write:
             self._send_byte_burst(byte)
 
-    def _write_bulk(self, address: int, bytes_to_write: bytearray):
+    def _write_bulk(self, address: int, bytes_to_write: bytearray) -> int:
         """Write data to I2C slave.
 
         It is a primitive I2C method, prefered to use :meth:`I2CSlave.read` and
@@ -358,8 +358,7 @@ class _I2CPrimitive:
         for byte in bytes_to_write:
             self._device.send_byte(byte)
 
-        if self._device.get_ack() >> 4:
-            raise OSError(f"I2C write to 0x{address:02x} not acknowledged")
+        return self._device.get_ack() >> 4
 
     def _read_more(self) -> int:
         """Read data from I2C then send ACK.
@@ -555,7 +554,19 @@ class I2CSlave(_I2CPrimitive):
             True is slave responded, False otherwise.
         """
         with self._transfer():
-            response = self._start(self.address, self._WRITE)
+            try:
+                response = self._start(self.address, self._WRITE)
+            except TimeoutError:
+                # The transfer handler disconnects without consuming a late ACK.
+                raise
+            except (OSError, RuntimeError) as error:
+                try:
+                    self._stop()
+                except (OSError, RuntimeError) as cleanup_error:
+                    with suppress(OSError, RuntimeError):
+                        self._device.disconnect()
+                    raise error from cleanup_error
+                raise
             self._stop()
 
         return response == self._ACK

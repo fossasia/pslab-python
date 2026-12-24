@@ -213,12 +213,13 @@ def test_slave_respects_open_write(bus):
 
 
 @pytest.mark.parametrize("setter, value", [("setAccelRange", 4), ("setGyroRange", 250)])
-def test_range_timeout_requires_reconfiguration(bus, setter, value):
+@pytest.mark.parametrize("failure", [TimeoutError, ConnectionError, RuntimeError])
+def test_ambiguous_write_requires_reconfiguration(bus, setter, value, failure):
     i2c, device = bus
     sensor = connect(i2c)
     set_range = getattr(sensor, setter)
-    device.get_ack.side_effect = TimeoutError()
-    with pytest.raises(TimeoutError):
+    device.get_ack.side_effect = failure()
+    with pytest.raises(failure):
         set_range(value)
 
     device.get_ack.side_effect = None
@@ -231,3 +232,40 @@ def test_range_timeout_requires_reconfiguration(bus, setter, value):
     device.get_byte.side_effect = pack(">7h", 8192, 0, 0, 0, 131, 0, 0)
     sample = sensor.getRaw()
     assert sample[0 if setter == "setAccelRange" else 4] == 1
+
+
+@pytest.mark.parametrize("failure", [TimeoutError, RuntimeError])
+def test_ping_recovers_after_failed_start(bus, failure):
+    _, device = bus
+    slave = I2CSlave(0x68, device)
+    device.reset_mock()
+    device.get_ack.side_effect = [failure("start"), 1]
+    with pytest.raises(failure, match="start"):
+        slave.ping()
+
+    if failure is TimeoutError:
+        device.disconnect.assert_called_once_with()
+        assert device.get_ack.call_count == 1
+        device.connect()
+    else:
+        assert device.send_byte.call_args == call(CP.I2C_STOP)
+    device.get_ack.side_effect = None
+    assert slave.ping()
+
+
+def test_slave_write_allows_missing_device_for_waveform_capture(bus):
+    _, device = bus
+    slave = I2CSlave(0x52, device)
+    device.reset_mock()
+    device.get_ack.return_value = 0x11
+    slave.write_byte(0)
+    device.get_ack.assert_called_once_with()
+
+
+def test_ping_preserves_start_error_when_stop_times_out(bus):
+    _, device = bus
+    slave = I2CSlave(0x68, device)
+    device.get_ack.side_effect = [RuntimeError("start"), TimeoutError("stop")]
+    with pytest.raises(RuntimeError, match="start"):
+        slave.ping()
+    device.disconnect.assert_called_once_with()

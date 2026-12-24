@@ -42,11 +42,16 @@ from pslab.connection import ConnectionHandler
 
 __all__ = (
     "I2C",
+    "I2CNackError",
     "SPI",
     "UART",
 )
 ReadableBuffer = Union[bytes, bytearray, memoryview]
 WriteableBuffer = Union[bytearray, memoryview]
+
+
+class I2CNackError(OSError):
+    """The peripheral rejected an I2C write."""
 
 
 class I2C(_I2CPrimitive):
@@ -182,7 +187,11 @@ class I2C(_I2CPrimitive):
 
         if stop and self._state.owner is None:
             with self._transfer():
-                self._write_bulk(address, buffer[start:end])
+                status = self._write_bulk(address, buffer[start:end])
+                if status == 1:
+                    raise I2CNackError(f"I2C write to 0x{address:02x} not acknowledged")
+                if status:
+                    raise OSError(f"I2C write failed with status {status}")
         else:
             with self._transaction(address, 0, stop=stop):
                 self._send(buffer[start:end])
