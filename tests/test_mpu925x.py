@@ -1,0 +1,100 @@
+"""MPU925x register transactions using the PSLab bus without hardware."""
+
+from struct import pack
+from unittest.mock import Mock, call
+
+import pytest
+
+from pslab.bus import busio
+from pslab.connection import ConnectionHandler
+from pslab.external.MPU925x import connect
+
+
+@pytest.fixture
+def bus():
+    device = Mock(spec=ConnectionHandler)
+    device.get_ack.return_value = 1
+    return Mock(spec=busio.I2C, wraps=busio.I2C(device)), device
+
+
+@pytest.mark.parametrize("address", [0x68, 0x69])
+def test_motion_channels(bus, address):
+    i2c, device = bus
+    sensor = connect(i2c, address=address)
+    sensor.setAccelRange(4)
+    sensor.setGyroRange(250)
+    assert i2c.writeto.call_args_list == [
+        call(address, b"\x1b\x18"),
+        call(address, b"\x1c\x18"),
+        call(address, b"\x6b\x00"),
+        call(address, b"\x1c\x08"),
+        call(address, b"\x1b\x00"),
+    ]
+
+    data = pack(">7h", -8192, 0, 4096, -340, 131, -262, 0)
+    device.get_byte.side_effect = data
+    assert sensor.getRaw() == pytest.approx([-1, 0, 0.5, 35.53, 1, -2, 0])
+    i2c.writeto_then_readfrom.assert_called_once_with(address, b"\x3b", data)
+
+
+def test_individual_readings(bus):
+    i2c, device = bus
+    sensor = connect(i2c)
+    device.get_byte.side_effect = pack(">7h", -1, 0, 256, -2, 1, -256, 0)
+    assert sensor.getAccel() == [-1 / 65535, 0, 256 / 65535]
+    assert sensor.getTemp() == -2 / 65535
+    assert sensor.getGyro() == [1 / 65535, -256 / 65535, 0]
+    assert [c.args[1] for c in i2c.writeto_then_readfrom.call_args_list] == [
+        b"\x3b",
+        b"\x41",
+        b"\x43",
+    ]
+
+
+@pytest.mark.parametrize(
+    "code, expected", [(0x71, "MPU9250 0x71"), (0x73, "MPU9255 0x73"), (0, "Error 0x0")]
+)
+def test_identity(bus, code, expected):
+    i2c, device = bus
+    device.get_byte.return_value = code
+    assert connect(i2c).WhoAmI() == expected
+    i2c.writeto_then_readfrom.assert_called_once_with(0x68, b"\x75", bytes([code]))
+
+
+def test_magnetometer(bus):
+    i2c, device = bus
+    sensor = connect(i2c, address=0x69)
+    device.get_byte.side_effect = (
+        b"\x48" + pack("<3hB", 1, -256, 0, 0x10) + bytes(6) + b"\x18"
+    )
+    assert sensor.WhoAmI_AK8963() == "AK8963 at 0x48"
+    assert i2c.writeto.call_args_list[-3:] == [
+        call(0x69, b"\x37\x22"),
+        call(0x0C, b"\x0a\x00"),
+        call(0x0C, b"\x0a\x16"),
+    ]
+    assert sensor.getMag() == [1 / 65535, -256 / 65535, 0]
+    assert sensor.getMag() is None
+    assert [c.args[:2] for c in i2c.writeto_then_readfrom.call_args_list] == [
+        (0x0C, b"\x00"),
+        (0x0C, b"\x03"),
+        (0x0C, b"\x03"),
+    ]
+
+
+def test_filter_calibrates_each_channel_separately(bus):
+    i2c, _ = bus
+    sensor = connect(i2c)
+    sample = pack(">7h", 2048, -2048, 0, 0, 164, 0, -164)
+    sensor.getVals = Mock(return_value=sample)
+    sensor.KalmanFilter(1)
+    assert sensor.getRaw() == pytest.approx([1, -1, 0, 36.53, 10, 0, -10])
+    sensor.KalmanFilter("OFF")
+    assert sensor.K is None
+
+
+def test_short_motion_sample(bus):
+    i2c, _ = bus
+    sensor = connect(i2c)
+    sensor.getVals = Mock(return_value=bytes(13))
+    assert sensor.getRaw() is False
