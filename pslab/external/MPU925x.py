@@ -46,9 +46,10 @@ class MPU925x:
 
     def KalmanFilter(self, opt):
         """Configure one filter per channel or turn filtering off."""
+        self.K = None
         if opt == "OFF":
-            self.K = None
             return
+
         noise = [[] for _ in range(self.NUMPLOTS)]
         for _ in range(500):
             vals = self.getRaw()

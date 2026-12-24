@@ -85,10 +85,16 @@ def test_magnetometer(bus):
 def test_filter_calibrates_each_channel_separately(bus):
     i2c, _ = bus
     sensor = connect(i2c)
-    sample = pack(">7h", 2048, -2048, 0, 0, 164, 0, -164)
-    sensor.getVals = Mock(return_value=sample)
-    sensor.KalmanFilter(1)
-    assert sensor.getRaw() == pytest.approx([1, -1, 0, 36.53, 10, 0, -10])
+    low = pack(">7h", -2048, -4096, 0, 0, 0, 0, 0)
+    high = pack(">7h", 2048, 4096, 0, 0, 0, 0, 0)
+    sample = pack(">7h", 2048, 2048, 0, 0, 0, 0, 0)
+    sensor.getVals = Mock(side_effect=([low, high] * 250 + [sample]) * 2)
+
+    # Variances of 1 and 4 give different gains for the same input.
+    for _ in range(2):
+        sensor.KalmanFilter(1)
+        assert sensor.getRaw()[:2] == pytest.approx([2 / 3, 1 / 3])
+
     sensor.KalmanFilter("OFF")
     assert sensor.K is None
 
