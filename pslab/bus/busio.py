@@ -32,7 +32,7 @@ import time
 from contextlib import contextmanager, suppress
 from enum import Enum
 from itertools import zip_longest
-from threading import Lock
+from threading import Lock, current_thread
 from typing import List, Union, Optional
 
 from pslab.bus.i2c import _I2CPrimitive
@@ -49,8 +49,19 @@ ReadableBuffer = Union[bytes, bytearray, memoryview]
 WriteableBuffer = Union[bytearray, memoryview]
 
 
+class _I2CState:
+    """Coordinate adapters sharing a single connection."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self.owner = None
+
+
 class I2C(_I2CPrimitive):
     """Busio I2C Class for CircuitPython Compatibility.
+
+    A timeout closes the connection to discard late responses. Reconnect the
+    device before retrying.
 
     Parameters
     ----------
@@ -69,9 +80,10 @@ class I2C(_I2CPrimitive):
     ):
         # 125 kHz is as low as the PSLab can go.
         super().__init__(device)
-        self._transfer_lock = Lock()
-        self._init()
-        self._configure(frequency)
+        self._state = vars(self._device).setdefault("_busio_i2c", _I2CState())
+        with self._transfer():
+            self._init()
+            self._configure(frequency)
 
     def deinit(self) -> None:
         """Just a dummy method."""
@@ -93,7 +105,7 @@ class I2C(_I2CPrimitive):
         addrs : list of int
             List of 7-bit addresses on which slave devices replied.
         """
-        with self._transfer_lock:
+        with self._transfer():
             return self._scan(0x08, 0x77)
 
     def try_lock(self) -> bool:  # pylint: disable=no-self-use
@@ -105,21 +117,49 @@ class I2C(_I2CPrimitive):
         pass
 
     @contextmanager
-    def _transaction(self, address: int, mode: int, *, stop: bool = True):
-        """Keep a complete transfer together, including STOP on failure."""
-        with self._transfer_lock:
-            nack = self._start(address, mode)
+    def _transfer(self, *, continuation=False):
+        """Reserve a no-stop transfer for the adapter and thread that started it."""
+        with self._state.lock:
+            owner = self._state.owner
+            if owner and (not continuation or owner != (self, current_thread())):
+                raise RuntimeError("Another I2C transfer is active")
             try:
-                if nack:
+                yield
+            except TimeoutError:
+                # A late ACK could be mistaken for the next command's response.
+                self._state.owner = None
+                self._running = False
+                self._mode = None
+                with suppress(OSError, RuntimeError):
+                    self._device.disconnect()
+                raise
+
+    @contextmanager
+    def _transaction(self, address: int, mode: int, *, stop: bool = True):
+        """Use a repeated START when continuing a no-stop write."""
+        with self._transfer(continuation=True):
+            if self._mode is not None and self._state.owner is None:
+                raise RuntimeError("An I2C transaction is already active")
+            start = self._restart if self._state.owner else self._start
+            self._state.owner = None
+            try:
+                if start(address, mode):
                     raise OSError(f"Address 0x{address:02x} not acknowledged")
                 yield
-            except BaseException:
-                # Preserve the transfer error if STOP also times out.
-                with suppress(OSError, RuntimeError):
+            except TimeoutError:
+                raise
+            except BaseException as error:
+                try:
                     self._stop()
+                except (OSError, RuntimeError) as cleanup_error:
+                    with suppress(OSError, RuntimeError):
+                        self._device.disconnect()
+                    raise error from cleanup_error
                 raise
             if stop:
                 self._stop()
+            else:
+                self._state.owner = (self, current_thread())
 
     def readfrom_into(
         self, address: int, buffer: WriteableBuffer, *, start: int = 0, end: int = None
@@ -168,11 +208,11 @@ class I2C(_I2CPrimitive):
         """
         end = len(buffer) if end is None else end
 
-        if stop:
-            with self._transfer_lock:
+        if stop and self._state.owner is None:
+            with self._transfer():
                 self._write_bulk(address, buffer[start:end])
         else:
-            with self._transaction(address, 0, stop=False):
+            with self._transaction(address, 0, stop=stop):
                 self._send(buffer[start:end])
 
     def writeto_then_readfrom(

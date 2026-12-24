@@ -1,10 +1,12 @@
 """MPU925x register transactions using the PSLab bus without hardware."""
 
+from concurrent.futures import ThreadPoolExecutor
 from struct import pack
 from unittest.mock import Mock, call
 
 import pytest
 
+import pslab.protocol as CP
 from pslab.bus import busio
 from pslab.connection import ConnectionHandler
 from pslab.external.MPU925x import connect
@@ -106,21 +108,68 @@ def test_short_motion_sample(bus):
     assert sensor.getRaw() is False
 
 
-@pytest.mark.parametrize("stop_ack", [1, TimeoutError("stop")])
-def test_retry_after_read_timeout(bus, stop_ack):
+@pytest.mark.parametrize("phase", [0, 3, 4], ids=["start", "read_ack", "stop"])
+def test_timeout_invalidates_connection(bus, phase):
     i2c, device = bus
     sensor = connect(i2c)
+    device.reset_mock()
+    device.get_byte.return_value = 0x71
+    device.get_ack.side_effect = [1] * phase + [TimeoutError("timeout"), 1]
 
-    def fail_read():
-        device.get_ack.side_effect = [stop_ack]
-        raise TimeoutError("read")
-
-    device.get_byte.side_effect = fail_read
-
-    with pytest.raises(TimeoutError, match="read"):
+    with pytest.raises(TimeoutError, match="timeout"):
         sensor.WhoAmI()
 
+    # A late ACK must not be consumed by a cleanup command.
+    assert device.get_ack.call_count == phase + 1
+    device.disconnect.assert_called_once_with()
     device.get_ack.side_effect = None
-    device.get_byte.side_effect = None
-    device.get_byte.return_value = 0x71
+    device.connect()
     assert sensor.WhoAmI() == "MPU9250 0x71"
+
+
+def test_no_stop_write_reserves_connection(bus):
+    i2c, device = bus
+    other = busio.I2C(device)
+    device.get_byte.return_value = 0x71
+    i2c.writeto(0x68, b"\x75", stop=False)
+    device.reset_mock()
+    data = bytearray(1)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with pytest.raises(RuntimeError):
+            pool.submit(i2c.readfrom_into, 0x68, data).result(timeout=2)
+    with pytest.raises(RuntimeError):
+        other.writeto(0x68, b"\x75")
+    assert not device.mock_calls
+
+    i2c.readfrom_into(0x68, data)
+    assert data == b"\x71"
+    assert device.send_byte.call_args_list[1] == call(CP.I2C_RESTART)
+    other.writeto(0x68, b"\x75")
+
+
+@pytest.mark.parametrize(
+    "setter, value, attr", [("setAccelRange", 4, "AR"), ("setGyroRange", 250, "GR")]
+)
+def test_failed_write_keeps_range(bus, setter, value, attr):
+    i2c, device = bus
+    sensor = connect(i2c)
+    device.get_ack.return_value = 0x11
+    with pytest.raises(OSError):
+        getattr(sensor, setter)(value)
+    assert getattr(sensor, attr) == 3
+
+
+@pytest.mark.parametrize("failure", [TimeoutError, OSError])
+def test_failed_calibration_keeps_filters(bus, failure):
+    i2c, _ = bus
+    sensor = connect(i2c)
+    sensor.getVals = Mock(return_value=bytes(14))
+    sensor.KalmanFilter(1)
+    previous = sensor.K
+    if failure is TimeoutError:
+        sensor.getVals.side_effect = TimeoutError()
+    else:
+        sensor.getVals.return_value = bytes(13)
+    with pytest.raises(failure):
+        sensor.KalmanFilter(1)
+    assert sensor.K is previous

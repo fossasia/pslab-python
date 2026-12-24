@@ -150,12 +150,10 @@ class _I2CPrimitive:
         secondary = CP.I2C_START if not self._running else CP.I2C_RESTART
         self._device.send_byte(secondary)
         self._device.send_byte((address << 1) | mode)
-        response = self._device.get_ack()
-        ackstat = response >> 4
         self._running = True
         self._mode = mode
 
-        return ackstat
+        return self._device.get_ack() >> 4
 
     def _restart(self, address: int, mode: int) -> int:
         """Send repeated start.
@@ -193,6 +191,7 @@ class _I2CPrimitive:
                 self._device.send_byte(CP.I2C_STOP)
                 self._device.get_ack()
             finally:
+                # A failed STOP must not leave subsequent transactions blocked.
                 self._running = False
                 self._mode = None
 
@@ -330,7 +329,8 @@ class _I2CPrimitive:
         for byte in bytes_to_write:
             self._device.send_byte(byte)
 
-        self._device.get_ack()
+        if self._device.get_ack() >> 4:
+            raise OSError(f"I2C write to 0x{address:02x} not acknowledged")
 
     def _read_more(self) -> int:
         """Read data from I2C then send ACK.

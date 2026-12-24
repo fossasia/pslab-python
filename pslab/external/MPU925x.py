@@ -1,6 +1,7 @@
 """MPU9250 and MPU9255 motion sensors with an AK8963 magnetometer."""
 
 from struct import unpack
+from threading import Lock
 
 from numpy import std
 
@@ -30,6 +31,7 @@ class MPU925x:
     name = "Accel/gyro"
 
     def __init__(self, I2C, **args):
+        self._lock = Lock()
         self.I2C = I2C
         self.ADDRESS = args.get("address", self.ADDRESS)
         self.name = "Accel/gyro"
@@ -46,20 +48,20 @@ class MPU925x:
 
     def KalmanFilter(self, opt):
         """Configure one filter per channel or turn filtering off."""
-        self.K = None
-        if opt == "OFF":
-            return
+        with self._lock:
+            if opt == "OFF":
+                self.K = None
+                return
 
-        noise = [[] for _ in range(self.NUMPLOTS)]
-        for _ in range(500):
-            vals = self.getRaw()
-            for b in range(self.NUMPLOTS):
-                noise[b].append(vals[b])
+            noise = [[] for _ in range(self.NUMPLOTS)]
+            for _ in range(500):
+                sample = self._sample()
+                if not sample:
+                    raise OSError("Incomplete MPU925x calibration sample")
+                for channel, value in zip(noise, sample):
+                    channel.append(value)
 
-        self.K = [None] * 7
-        for a in range(self.NUMPLOTS):
-            sd = std(noise[a])
-            self.K[a] = KalmanFilter(1.0 / opt, sd**2)
+            self.K = [KalmanFilter(1.0 / opt, std(channel) ** 2) for channel in noise]
 
     def _read(self, address: int, register: int, size: int) -> bytearray:
         data = bytearray(size)
@@ -79,16 +81,19 @@ class MPU925x:
 
     def setGyroRange(self, rs):
         """Set the gyroscope range in degrees per second."""
-        self.GR = self.params["setGyroRange"].index(rs)
-        self._write(self.ADDRESS, self.GYRO_CONFIG, self.GR << 3)
+        index = self.params["setGyroRange"].index(rs)
+        with self._lock:
+            self._write(self.ADDRESS, self.GYRO_CONFIG, index << 3)
+            self.GR = index
 
     def setAccelRange(self, rs):
         """Set the accelerometer range in g."""
-        self.AR = self.params["setAccelRange"].index(rs)
-        self._write(self.ADDRESS, self.ACCEL_CONFIG, self.AR << 3)
+        index = self.params["setAccelRange"].index(rs)
+        with self._lock:
+            self._write(self.ADDRESS, self.ACCEL_CONFIG, index << 3)
+            self.AR = index
 
-    def getRaw(self):
-        """Read the seven channels in plot order."""
+    def _sample(self):
         vals = self.getVals(0x3B, 14)
         if len(vals) != 14:
             return False
@@ -97,12 +102,18 @@ class MPU925x:
         raw = [v / self.ACCEL_SCALING[self.AR] for v in values[:3]]
         raw.append(values[3] / 340.0 + 36.53)
         raw.extend(v / self.GYRO_SCALING[self.GR] for v in values[4:])
-        if self.K:
-            for i, kalman in enumerate(self.K):
-                kalman.input_latest_noisy_measurement(raw[i])
-                raw[i] = kalman.get_latest_estimated_measurement()
-
         return raw
+
+    def getRaw(self):
+        """Read the seven channels in plot order."""
+        with self._lock:
+            raw = self._sample()
+            if raw and self.K:
+                for i, kalman in enumerate(self.K):
+                    kalman.input_latest_noisy_measurement(raw[i])
+                    raw[i] = kalman.get_latest_estimated_measurement()
+
+            return raw
 
     def getAccel(self):
         """Read the normalized acceleration vector."""
