@@ -68,15 +68,17 @@ def test_nack_aborts_read(bus, phase):
     assert sensor.getRaw() == [0, 0, 0]
 
 
-@pytest.mark.parametrize("stop_ack", [1, TimeoutError("stop")])
-def test_read_recovers_after_timeout(bus, stop_ack):
+def test_read_recovers_after_reconnect(bus):
     i2c, device = bus
     sensor = connect(i2c)
-    device.get_ack.side_effect = [1, 1, 1, TimeoutError("read"), stop_ack]
+    device.get_ack.side_effect = [1, 1, 1, TimeoutError("read")]
 
     with pytest.raises(TimeoutError, match="read"):
         sensor.getID()
 
+    device.disconnect.assert_called_once_with()
+    assert device.mock_calls[-1] == call.disconnect()
+    device.connect()
     device.get_ack.side_effect = None
     device.get_byte.return_value = 0x50
     assert sensor.getID() == 0x50
@@ -110,6 +112,7 @@ def test_direct_read_recovers_after_nack(bus):
     with pytest.raises(OSError):
         i2c.readfrom_into(0x39, data)
 
+    device.disconnect.assert_not_called()
     device.get_ack.side_effect = None
     device.get_byte.return_value = 0x50
     i2c.readfrom_into(0x39, data)
@@ -132,6 +135,8 @@ def test_no_stop_write_recovers_after_send_error(bus):
     with pytest.raises(TimeoutError, match="send"):
         i2c.writeto(0x39, b"\x8a", stop=False)
 
+    device.disconnect.assert_called_once_with()
+    device.connect()
     device.send_byte.side_effect = None
     i2c.readfrom_into(0x39, bytearray(1))
 
@@ -142,3 +147,13 @@ def test_no_stop_write_leaves_transfer_open(bus):
     i2c.writeto(0x39, b"\x8a", stop=False)
     device.get_ack.assert_called_once_with()
     assert device.send_byte.call_args == call(0x8A)
+
+
+def test_failed_stop_preserves_transfer_error(bus):
+    i2c, device = bus
+    sensor = connect(i2c)
+    device.get_ack.side_effect = [1, 1, 1, TimeoutError("stop")]
+    device.get_byte.side_effect = OSError("read failed")
+    with pytest.raises(OSError, match="read failed"):
+        sensor.getID()
+    device.disconnect.assert_called_once_with()
