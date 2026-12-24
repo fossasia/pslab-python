@@ -104,3 +104,23 @@ def test_short_motion_sample(bus):
     sensor = connect(i2c)
     sensor.getVals = Mock(return_value=bytes(13))
     assert sensor.getRaw() is False
+
+
+@pytest.mark.parametrize("stop_ack", [1, TimeoutError("stop")])
+def test_retry_after_read_timeout(bus, stop_ack):
+    i2c, device = bus
+    sensor = connect(i2c)
+
+    def fail_read():
+        device.get_ack.side_effect = [stop_ack]
+        raise TimeoutError("read")
+
+    device.get_byte.side_effect = fail_read
+
+    with pytest.raises(TimeoutError, match="read"):
+        sensor.WhoAmI()
+
+    device.get_ack.side_effect = None
+    device.get_byte.side_effect = None
+    device.get_byte.return_value = 0x71
+    assert sensor.WhoAmI() == "MPU9250 0x71"

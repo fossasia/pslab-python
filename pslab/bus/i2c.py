@@ -188,11 +188,13 @@ class _I2CPrimitive:
     def _stop(self):
         """Stop I2C transfer."""
         if self._running or self._mode:
-            self._device.send_byte(CP.I2C_HEADER)
-            self._device.send_byte(CP.I2C_STOP)
-            self._device.get_ack()
-            self._running = False
-            self._mode = None
+            try:
+                self._device.send_byte(CP.I2C_HEADER)
+                self._device.send_byte(CP.I2C_STOP)
+                self._device.get_ack()
+            finally:
+                self._running = False
+                self._mode = None
 
     def _wait(self):
         """Wait for I2C."""
