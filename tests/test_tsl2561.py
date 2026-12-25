@@ -145,7 +145,7 @@ def test_no_stop_write_leaves_transfer_open(bus):
     i2c, device = bus
     device.reset_mock()
     i2c.writeto(0x39, b"\x8a", stop=False)
-    device.get_ack.assert_called_once_with()
+    assert device.get_ack.call_count == 2
     assert device.send_byte.call_args == call(0x8A)
 
 
