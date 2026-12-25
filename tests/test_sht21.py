@@ -167,7 +167,7 @@ def test_failed_transfer_releases_bus(bus, failure):
         assert device.mock_calls[-1] == call.disconnect()
         device.connect()
 
-    assert i2c._mode is None
+    assert i2c._i2c_mode is None
     assert not i2c._running
     device.get_ack.side_effect = None
     device.get_byte.side_effect = [0x80, 0x00, 0x23]
@@ -185,4 +185,4 @@ def test_read_preserves_active_transaction(bus, mode):
 
     assert device.mock_calls == []
     assert i2c._running
-    assert i2c._mode == mode
+    assert i2c._i2c_mode == mode

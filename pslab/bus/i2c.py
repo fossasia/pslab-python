@@ -68,7 +68,7 @@ class _I2CPrimitive:
         self._device = device if device is not None else autoconnect()
         self._state = vars(self._device).setdefault("_busio_i2c", _I2CState())
         self._running = False
-        self._mode = None
+        self._i2c_mode = None
 
     @contextmanager
     def _transfer(self, *, continuation=False):
@@ -83,7 +83,7 @@ class _I2CPrimitive:
                 # A late ACK could be mistaken for the next command's response.
                 self._state.owner = None
                 self._running = False
-                self._mode = None
+                self._i2c_mode = None
                 with suppress(OSError, RuntimeError):
                     self._device.disconnect()
                 raise
@@ -168,7 +168,7 @@ class _I2CPrimitive:
         ackstat : int
             ACK (0) or NACK (1) from addressed peripheral.
         """
-        if self._mode is not None:
+        if self._i2c_mode is not None:
             msg = (
                 f"An I2C transaction is already active on peripheral 0x{address:X}. "
                 "Use _restart instead."
@@ -180,7 +180,7 @@ class _I2CPrimitive:
         self._device.send_byte(secondary)
         self._device.send_byte((address << 1) | mode)
         self._running = True
-        self._mode = mode
+        self._i2c_mode = mode
 
         return self._device.get_ack() >> 4
 
@@ -208,13 +208,13 @@ class _I2CPrimitive:
         response = self._device.get_ack()
         ackstat = response >> 4
         self._running = True
-        self._mode = mode
+        self._i2c_mode = mode
 
         return ackstat
 
     def _stop(self):
         """Stop I2C transfer."""
-        if self._running or self._mode:
+        if self._running or self._i2c_mode:
             try:
                 self._device.send_byte(CP.I2C_HEADER)
                 self._device.send_byte(CP.I2C_STOP)
@@ -222,7 +222,7 @@ class _I2CPrimitive:
             finally:
                 # A failed STOP must not leave subsequent transactions blocked.
                 self._running = False
-                self._mode = None
+                self._i2c_mode = None
 
     def _wait(self):
         """Wait for I2C."""
@@ -672,7 +672,10 @@ class I2CSlave(_I2CPrimitive):
         register_address = bytearray(CP.Byte.pack(register_address))
         bytes_to_write = bytearray(bytes_to_write)
         with self._transfer():
-            self._write_bulk(self.address, register_address + bytes_to_write)
+            status = self._write_bulk(self.address, register_address + bytes_to_write)
+            # Waveform capture uses this API without an attached slave (NACK).
+            if status not in (0, 1):
+                raise OSError(f"I2C write failed with status {status}")
 
     def write_byte(self, data: int, register_address: int = 0x0):
         """Write a single byte to the I2C slave.

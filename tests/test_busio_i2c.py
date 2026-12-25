@@ -1,6 +1,6 @@
 """Shared I2C transfers without a PSLab board."""
 
-from unittest.mock import Mock, call
+from unittest.mock import Mock, call, patch
 
 import pytest
 
@@ -8,6 +8,7 @@ import pslab.protocol as CP
 from pslab.bus import busio
 from pslab.bus.i2c import I2CSlave
 from pslab.connection import ConnectionHandler
+from pslab.external.bmp180 import BMP180
 
 
 @pytest.fixture
@@ -84,3 +85,22 @@ def test_ping_preserves_start_error_when_stop_times_out(device):
     with pytest.raises(RuntimeError, match="start"):
         slave.ping()
     device.disconnect.assert_called_once_with()
+
+
+def test_timeout_preserves_bmp180_oversampling(device):
+    device.read.return_value = bytes(2)
+    with patch("pslab.bus.i2c.autoconnect", return_value=device):
+        sensor = BMP180(mode=2)
+
+    device.get_ack.side_effect = TimeoutError
+    with pytest.raises(TimeoutError):
+        sensor.read(2)
+
+    assert sensor.oversampling == 2
+
+
+def test_slave_write_reports_bus_collision(device):
+    slave = I2CSlave(0x52, device)
+    device.get_ack.return_value = 0x21
+    with pytest.raises(OSError, match="status 2"):
+        slave.write_byte(0)
