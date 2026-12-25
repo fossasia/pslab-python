@@ -123,7 +123,7 @@ class I2C(_I2CPrimitive):
     def _transaction(self, address: int, mode: int, *, stop: bool = True):
         """Use a repeated START when continuing a no-stop write."""
         with self._transfer(continuation=True):
-            if self._mode is not None and self._state.owner is None:
+            if self._i2c_mode is not None and self._state.owner is None:
                 raise RuntimeError("An I2C transaction is already active")
             start = self._restart if self._state.owner else self._start
             self._state.owner = None

@@ -114,7 +114,7 @@ def test_read_recovers_after_communication_error(bus, failure):
     device.disconnect.assert_called_once_with()
     assert device.mock_calls[-1] == call.disconnect()
     device.connect()
-    assert i2c._mode is None
+    assert i2c._i2c_mode is None
     assert not i2c._running
     device.reset_mock()
     device.get_ack.side_effect = None
