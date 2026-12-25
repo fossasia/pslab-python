@@ -27,7 +27,6 @@ LA_DURATION = 1.5
 
 SCOPE_CHANNELS = 4
 SAMPLES = CP.MAX_SAMPLES // SCOPE_CHANNELS
-SCOPE_DURATION = 0.5
 
 
 @pytest.fixture
@@ -41,7 +40,6 @@ def la(mocker):
 def scope(mocker):
     mock = mocker.patch("pslab.cli.Oscilloscope")
     mock()._lookup_mininum_timegap.return_value = 0.5
-    mock().capture.return_value = [np.zeros(SAMPLES)] * (SCOPE_CHANNELS + 1)
     mock()._channel_one_map = "CH1"
     mock()._CH234 = ["CH2", "CH3", "MIC"]
     return mock
@@ -83,11 +81,34 @@ def test_logic_analyzer(la):
         assert len(timestamp) > EVENTS
 
 
-def test_oscilloscope(scope):
-    headers, values = cli.oscilloscope(scope, SCOPE_CHANNELS, SCOPE_DURATION)
-    assert len(headers) == 1 + SCOPE_CHANNELS
-    for value in values:
-        assert len(value) > SAMPLES
+@pytest.mark.parametrize("channels", [1, 2, 4])
+def test_oscilloscope(scope, mocker, channels):
+    mocker.patch.object(CP, "MAX_SAMPLES", 3 * channels)
+    clock = mocker.patch("pslab.cli.time")
+    clock.time.side_effect = [0, 1.5e-6, 1.5e-6, 3e-6, 3e-6, 4e-6]
+    data = np.arange((channels + 1) * 8).reshape(channels + 1, 8)
+    scope().capture.side_effect = [
+        list(batch) for batch in np.split(data, [3, 6], axis=1)
+    ]
+
+    headers, values = cli.oscilloscope(scope, channels, 4e-6)
+
+    assert headers == ["Timestamp", "CH1", "CH2", "CH3", "MIC"][: channels + 1]
+    assert scope().capture.call_args_list == [
+        mocker.call(channels, samples, 0.5) for samples in (3, 3, 2)
+    ]
+    np.testing.assert_array_equal(values, data)
+    assert values.dtype == float
+
+
+def test_oscilloscope_zero_duration(scope):
+    headers, values = cli.oscilloscope(scope, 1, 0)
+
+    scope().capture.assert_not_called()
+    assert headers == ["Timestamp", "CH1"]
+    assert isinstance(values, list)
+    assert len(values) == 2
+    assert all(row.size == 0 for row in values)
 
 
 def test_collect_csv_stdout(collect, capsys):

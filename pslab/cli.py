@@ -103,7 +103,7 @@ def oscilloscope(
     min_timegap = scope._lookup_mininum_timegap(channels)
     max_duration = max_samples * min_timegap * 1e-6
     active_channels = ([scope._channel_one_map] + scope._CH234)[:channels]
-    xy = [np.array([]) for _ in range(1 + channels)]
+    batches = []
 
     while duration > 0:
         if duration >= max_duration:
@@ -112,8 +112,13 @@ def oscilloscope(
             samples = round((duration * 1e6) / min_timegap)
 
         st = time.time()
-        xy = np.append(xy, scope.capture(channels, samples, min_timegap), axis=1)
+        batches.append(scope.capture(channels, samples, min_timegap))
         duration -= time.time() - st
+
+    # Keep the empty rows for zero duration and NumPy's float promotion.
+    xy = [np.array([]) for _ in range(1 + channels)]
+    if batches:
+        xy = np.concatenate([xy, *batches], axis=1)
 
     return ["Timestamp"] + active_channels, xy
 
