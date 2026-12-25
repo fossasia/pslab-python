@@ -82,8 +82,16 @@ class I2C(_I2CPrimitive):
             self._configure(frequency)
 
     def deinit(self) -> None:
-        """Just a dummy method."""
-        pass
+        """End any unfinished write owned by this adapter."""
+        with self._state.lock:
+            if self._state.owner and self._state.owner[0] is self:
+                self._state.owner = None
+                try:
+                    self._stop()
+                except (OSError, RuntimeError):
+                    with suppress(OSError, RuntimeError):
+                        self._device.disconnect()
+                    raise
 
     def __enter__(self):
         """Just a dummy context manager."""
@@ -188,13 +196,21 @@ class I2C(_I2CPrimitive):
         if stop and self._state.owner is None:
             with self._transfer():
                 status = self._write_bulk(address, buffer[start:end])
-                if status == 1:
-                    raise I2CNackError(f"I2C write to 0x{address:02x} not acknowledged")
-                if status:
-                    raise OSError(f"I2C write failed with status {status}")
+                self._check_write_status(address, status)
         else:
             with self._transaction(address, 0, stop=stop):
-                self._send(buffer[start:end])
+                self._write_bytes(address, buffer[start:end])
+
+    def _write_bytes(self, address: int, data: ReadableBuffer) -> None:
+        for byte in data:
+            self._check_write_status(address, self._send_byte(byte))
+
+    @staticmethod
+    def _check_write_status(address: int, status: int) -> None:
+        if status == 1:
+            raise I2CNackError(f"I2C write to 0x{address:02x} not acknowledged")
+        if status:
+            raise OSError(f"I2C write failed with status {status}")
 
     def writeto_then_readfrom(
         self,
@@ -230,9 +246,7 @@ class I2C(_I2CPrimitive):
         in_end = len(buffer_in) if in_end is None else in_end
         bytes_to_read = in_end - in_start
         with self._transaction(address, 0):
-            for byte in buffer_out[out_start:out_end]:
-                if self._send_byte(byte):
-                    raise OSError(f"Device 0x{address:02x} rejected data")
+            self._write_bytes(address, buffer_out[out_start:out_end])
             if self._restart(address, 1):
                 raise OSError(f"Read address 0x{address:02x} not acknowledged")
             buffer_in[in_start:in_end] = self._read(bytes_to_read)

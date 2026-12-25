@@ -1,0 +1,86 @@
+"""Shared I2C transfers without a PSLab board."""
+
+from unittest.mock import Mock, call
+
+import pytest
+
+import pslab.protocol as CP
+from pslab.bus import busio
+from pslab.bus.i2c import I2CSlave
+from pslab.connection import ConnectionHandler
+
+
+@pytest.fixture
+def device():
+    connection = Mock(spec=ConnectionHandler)
+    connection.get_ack.return_value = 1
+    return connection
+
+
+@pytest.mark.parametrize("continuation", [False, True])
+def test_payload_nack_stops_write(device, continuation):
+    bus = busio.I2C(device)
+    if continuation:
+        bus.writeto(0x39, b"\x80", stop=False)
+
+    device.reset_mock()
+    device.get_ack.side_effect = [1, 1, 0x11, 1]
+    with pytest.raises(busio.I2CNackError):
+        bus.writeto(0x39, b"\xaa\xbb\xcc", stop=continuation)
+
+    assert call(0xCC) not in device.send_byte.call_args_list
+    assert device.send_byte.call_args == call(CP.I2C_STOP)
+    device.get_ack.side_effect = None
+    bus.writeto(0x39, b"\x80")
+
+
+def test_context_exit_releases_only_its_own_transfer(device):
+    other = busio.I2C(device)
+    with busio.I2C(device) as bus:
+        bus.writeto(0x39, b"\x80", stop=False)
+        device.reset_mock()
+        other.deinit()
+        device.send_byte.assert_not_called()
+
+    bus.deinit()
+    assert device.send_byte.call_args_list == [call(CP.I2C_HEADER), call(CP.I2C_STOP)]
+    other.writeto(0x39, b"\x80")
+
+
+def test_deinit_releases_bus_after_stop_timeout(device):
+    bus = busio.I2C(device)
+    bus.writeto(0x39, b"\x80", stop=False)
+    device.get_ack.side_effect = TimeoutError
+    with pytest.raises(TimeoutError):
+        bus.deinit()
+
+    device.disconnect.assert_called_once_with()
+    device.connect()
+    device.get_ack.side_effect = None
+    bus.writeto(0x39, b"\x80")
+
+
+@pytest.mark.parametrize("failure", [TimeoutError, RuntimeError])
+def test_ping_recovers_after_failed_start(device, failure):
+    slave = I2CSlave(0x68, device)
+    device.reset_mock()
+    device.get_ack.side_effect = [failure("start"), 1]
+    with pytest.raises(failure, match="start"):
+        slave.ping()
+
+    if failure is TimeoutError:
+        device.disconnect.assert_called_once_with()
+        assert device.get_ack.call_count == 1
+        device.connect()
+    else:
+        assert device.send_byte.call_args == call(CP.I2C_STOP)
+    device.get_ack.side_effect = None
+    assert slave.ping()
+
+
+def test_ping_preserves_start_error_when_stop_times_out(device):
+    slave = I2CSlave(0x68, device)
+    device.get_ack.side_effect = [RuntimeError("start"), TimeoutError("stop")]
+    with pytest.raises(RuntimeError, match="start"):
+        slave.ping()
+    device.disconnect.assert_called_once_with()

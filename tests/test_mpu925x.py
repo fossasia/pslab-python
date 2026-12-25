@@ -234,25 +234,6 @@ def test_ambiguous_write_requires_reconfiguration(bus, setter, value, failure):
     assert sample[0 if setter == "setAccelRange" else 4] == 1
 
 
-@pytest.mark.parametrize("failure", [TimeoutError, RuntimeError])
-def test_ping_recovers_after_failed_start(bus, failure):
-    _, device = bus
-    slave = I2CSlave(0x68, device)
-    device.reset_mock()
-    device.get_ack.side_effect = [failure("start"), 1]
-    with pytest.raises(failure, match="start"):
-        slave.ping()
-
-    if failure is TimeoutError:
-        device.disconnect.assert_called_once_with()
-        assert device.get_ack.call_count == 1
-        device.connect()
-    else:
-        assert device.send_byte.call_args == call(CP.I2C_STOP)
-    device.get_ack.side_effect = None
-    assert slave.ping()
-
-
 def test_slave_write_allows_missing_device_for_waveform_capture(bus):
     _, device = bus
     slave = I2CSlave(0x52, device)
@@ -260,12 +241,3 @@ def test_slave_write_allows_missing_device_for_waveform_capture(bus):
     device.get_ack.return_value = 0x11
     slave.write_byte(0)
     device.get_ack.assert_called_once_with()
-
-
-def test_ping_preserves_start_error_when_stop_times_out(bus):
-    _, device = bus
-    slave = I2CSlave(0x68, device)
-    device.get_ack.side_effect = [RuntimeError("start"), TimeoutError("stop")]
-    with pytest.raises(RuntimeError, match="start"):
-        slave.ping()
-    device.disconnect.assert_called_once_with()
