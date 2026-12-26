@@ -60,6 +60,9 @@ class I2C(_I2CPrimitive):
     A timeout closes the connection to discard late responses. Reconnect the
     device before retrying.
 
+    After a write with stop=False, finish the transfer or call deinit() on
+    the same thread before discarding the adapter.
+
     Parameters
     ----------
     device : :class:`SerialHandler`, optional
@@ -84,14 +87,20 @@ class I2C(_I2CPrimitive):
     def deinit(self) -> None:
         """End any unfinished write owned by this adapter."""
         with self._state.lock:
-            if self._state.owner == (self, current_thread()):
-                self._state.owner = None
-                try:
-                    self._stop()
-                except (OSError, RuntimeError):
-                    with suppress(OSError, RuntimeError):
-                        self._device.disconnect()
-                    raise
+            owner = self._state.owner
+            if owner and owner[0] is self:
+                if owner[1] is current_thread() or not owner[1].is_alive():
+                    self._finish_write()
+
+    def _finish_write(self) -> None:
+        """Release the pending write while holding the connection lock."""
+        self._state.owner = None
+        try:
+            self._stop()
+        except (OSError, RuntimeError):
+            with suppress(OSError, RuntimeError):
+                self._device.disconnect()
+            raise
 
     def __enter__(self):
         """Just a dummy context manager."""

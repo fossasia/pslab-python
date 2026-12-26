@@ -75,7 +75,9 @@ class _I2CPrimitive:
         """Reserve a no-stop transfer for the adapter and thread that started it."""
         with self._state.lock:
             owner = self._state.owner
-            if owner and (not continuation or owner != (self, current_thread())):
+            if owner and not owner[1].is_alive():
+                owner[0]._finish_write()
+            elif owner and (not continuation or owner != (self, current_thread())):
                 raise RuntimeError("Another I2C transfer is active")
             try:
                 yield
