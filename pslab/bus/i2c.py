@@ -19,7 +19,11 @@ Connect to the PSLab's built-in DS1307 RTC:
 """
 
 import logging
+from contextlib import contextmanager, suppress
+from threading import Lock, current_thread
 from typing import List
+
+from serial import SerialTimeoutException
 
 import pslab.protocol as CP
 from pslab.connection import ConnectionHandler, autoconnect
@@ -30,6 +34,14 @@ __all__ = (
     "I2CSlave",
 )
 logger = logging.getLogger(__name__)
+
+
+class _I2CState:
+    """Coordinate adapters sharing a single connection."""
+
+    def __init__(self):
+        self.lock = Lock()
+        self.owner = None
 
 
 class _I2CPrimitive:
@@ -50,14 +62,36 @@ class _I2CPrimitive:
     # Specs say typical delay is 110 ns to 130 ns; 150 ns from testing.
     _SCL_DELAY = 150e-9
 
+    _TRANSFER_TIMEOUTS = (TimeoutError, SerialTimeoutException)
     _ACK = 0
     _READ = 1
     _WRITE = 0
 
     def __init__(self, device: ConnectionHandler | None = None):
         self._device = device if device is not None else autoconnect()
+        self._state = vars(self._device).setdefault("_busio_i2c", _I2CState())
         self._running = False
-        self._mode = None
+        self._i2c_mode = None
+
+    @contextmanager
+    def _transfer(self, *, continuation=False):
+        """Reserve a no-stop transfer for the adapter and thread that started it."""
+        with self._state.lock:
+            owner = self._state.owner
+            if owner and not owner[1].is_alive():
+                owner[0]._finish_write()
+            elif owner and (not continuation or owner != (self, current_thread())):
+                raise RuntimeError("Another I2C transfer is active")
+            try:
+                yield
+            except self._TRANSFER_TIMEOUTS:
+                # A late ACK could be mistaken for the next command's response.
+                self._state.owner = None
+                self._running = False
+                self._i2c_mode = None
+                with suppress(OSError, RuntimeError):
+                    self._device.disconnect()
+                raise
 
     def _init(self):
         self._device.send_byte(CP.I2C_HEADER)
@@ -139,7 +173,7 @@ class _I2CPrimitive:
         ackstat : int
             ACK (0) or NACK (1) from addressed peripheral.
         """
-        if self._mode is not None:
+        if self._i2c_mode is not None:
             msg = (
                 f"An I2C transaction is already active on peripheral 0x{address:X}. "
                 "Use _restart instead."
@@ -150,12 +184,10 @@ class _I2CPrimitive:
         secondary = CP.I2C_START if not self._running else CP.I2C_RESTART
         self._device.send_byte(secondary)
         self._device.send_byte((address << 1) | mode)
-        response = self._device.get_ack()
-        ackstat = response >> 4
         self._running = True
-        self._mode = mode
+        self._i2c_mode = mode
 
-        return ackstat
+        return self._device.get_ack() >> 4
 
     def _restart(self, address: int, mode: int) -> int:
         """Send repeated start.
@@ -181,18 +213,21 @@ class _I2CPrimitive:
         response = self._device.get_ack()
         ackstat = response >> 4
         self._running = True
-        self._mode = mode
+        self._i2c_mode = mode
 
         return ackstat
 
     def _stop(self):
         """Stop I2C transfer."""
-        if self._running or self._mode:
-            self._device.send_byte(CP.I2C_HEADER)
-            self._device.send_byte(CP.I2C_STOP)
-            self._device.get_ack()
-            self._running = False
-            self._mode = None
+        if self._running or self._i2c_mode:
+            try:
+                self._device.send_byte(CP.I2C_HEADER)
+                self._device.send_byte(CP.I2C_STOP)
+                self._device.get_ack()
+            finally:
+                # A failed STOP must not leave subsequent transactions blocked.
+                self._running = False
+                self._i2c_mode = None
 
     def _wait(self):
         """Wait for I2C."""
@@ -307,7 +342,7 @@ class _I2CPrimitive:
         for byte in bytes_to_write:
             self._send_byte_burst(byte)
 
-    def _write_bulk(self, address: int, bytes_to_write: bytearray):
+    def _write_bulk(self, address: int, bytes_to_write: bytearray) -> int:
         """Write data to I2C slave.
 
         It is a primitive I2C method, prefered to use :meth:`I2CSlave.read` and
@@ -328,7 +363,7 @@ class _I2CPrimitive:
         for byte in bytes_to_write:
             self._device.send_byte(byte)
 
-        self._device.get_ack()
+        return self._device.get_ack() >> 4
 
     def _read_more(self) -> int:
         """Read data from I2C then send ACK.
@@ -389,6 +424,8 @@ class _I2CPrimitive:
             Read data as a bytearray.
         """
         data = bytearray()
+        if bytes_to_read == 0:
+            return data
 
         for _ in range(bytes_to_read - 1):
             data.append(self._read_more())
@@ -430,6 +467,8 @@ class _I2CPrimitive:
         self._device.send_byte(register_address)
         self._device.send_byte(bytes_to_read)
         data = self._device.read(bytes_to_read)
+        if len(data) != bytes_to_read:
+            raise TimeoutError("Incomplete I2C read")
         self._device.get_ack()
 
         return bytearray(data)
@@ -449,7 +488,8 @@ class I2CMaster(_I2CPrimitive):
 
     def __init__(self, device: ConnectionHandler | None = None):
         super().__init__(device)
-        self._init()
+        with self._transfer():
+            self._init()
         self.configure(125e3)  # 125 kHz is as low as the PSLab can go.
 
     def configure(self, frequency: float):
@@ -465,7 +505,8 @@ class I2CMaster(_I2CPrimitive):
         ValueError
             If given frequency is not supported by PSLab board.
         """
-        self._configure(frequency)
+        with self._transfer():
+            self._configure(frequency)
 
     def scan(self) -> List[int]:
         """Scan I2C port for connected devices.
@@ -519,8 +560,21 @@ class I2CSlave(_I2CPrimitive):
         response : bool
             True is slave responded, False otherwise.
         """
-        response = self._start(self.address, self._WRITE)
-        self._stop()
+        with self._transfer():
+            try:
+                response = self._start(self.address, self._WRITE)
+            except self._TRANSFER_TIMEOUTS:
+                # The transfer handler disconnects without consuming a late ACK.
+                raise
+            except (OSError, RuntimeError) as error:
+                try:
+                    self._stop()
+                except (OSError, RuntimeError) as cleanup_error:
+                    with suppress(OSError, RuntimeError):
+                        self._device.disconnect()
+                    raise error from cleanup_error
+                raise
+            self._stop()
 
         return response == self._ACK
 
@@ -548,7 +602,8 @@ class I2CSlave(_I2CPrimitive):
         data : bytearray
             Read data as a bytearray.
         """
-        return self._read_bulk(self.address, bytes_to_read, register_address)
+        with self._transfer():
+            return self._read_bulk(self.address, bytes_to_read, register_address)
 
     def read_byte(self, register_address: int = 0x0) -> int:
         """Read a single byte from the I2C slave.
@@ -623,7 +678,11 @@ class I2CSlave(_I2CPrimitive):
         """
         register_address = bytearray(CP.Byte.pack(register_address))
         bytes_to_write = bytearray(bytes_to_write)
-        self._write_bulk(self.address, register_address + bytes_to_write)
+        with self._transfer():
+            status = self._write_bulk(self.address, register_address + bytes_to_write)
+            # Waveform capture uses this API without an attached slave (NACK).
+            if status not in (0, 1):
+                raise OSError(f"I2C write failed with status {status}")
 
     def write_byte(self, data: int, register_address: int = 0x0):
         """Write a single byte to the I2C slave.
