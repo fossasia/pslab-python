@@ -84,7 +84,7 @@ class I2C(_I2CPrimitive):
     def deinit(self) -> None:
         """End any unfinished write owned by this adapter."""
         with self._state.lock:
-            if self._state.owner and self._state.owner[0] is self:
+            if self._state.owner == (self, current_thread()):
                 self._state.owner = None
                 try:
                     self._stop()
@@ -99,7 +99,12 @@ class I2C(_I2CPrimitive):
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         """Call :meth:`deinit` on context exit."""
-        self.deinit()
+        try:
+            self.deinit()
+        except (OSError, RuntimeError) as cleanup_error:
+            if exc_val is not None:
+                raise exc_val from cleanup_error
+            raise
 
     def scan(self) -> List[int]:
         """Scan all I2C addresses between 0x08 and 0x77 inclusive.
