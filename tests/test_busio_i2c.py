@@ -139,3 +139,40 @@ def test_wlan_eof_during_slave_read_releases_bus():
         slave.read(2)
     socket.return_value.close.assert_called_once_with()
     assert not slave._state.lock.locked()
+
+
+@pytest.mark.parametrize("explicit_cleanup", [False, True])
+def test_recover_write_after_owner_thread_exits(device, explicit_cleanup):
+    bus = busio.I2C(device)
+    other = busio.I2C(device)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(bus.writeto, 0x39, b"\x80", stop=False).result()
+        with pytest.raises(RuntimeError, match="active"):
+            other.writeto(0x39, b"\x81")
+
+    device.reset_mock()
+    if explicit_cleanup:
+        bus.deinit()
+        assert device.send_byte.call_args == call(CP.I2C_STOP)
+    other.writeto(0x39, b"\x81")
+    assert device.send_byte.call_args_list[:2] == [
+        call(CP.I2C_HEADER),
+        call(CP.I2C_STOP),
+    ]
+    bus.writeto(0x39, b"\x80", stop=False)
+    bus.deinit()
+
+
+def test_abandoned_write_stop_timeout_requires_reconnect(device):
+    bus = busio.I2C(device)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(bus.writeto, 0x39, b"\x80", stop=False).result()
+
+    device.get_ack.side_effect = TimeoutError
+    with pytest.raises(TimeoutError):
+        bus.writeto(0x39, b"\x81")
+    device.disconnect.assert_called_once_with()
+
+    device.connect()
+    device.get_ack.side_effect = None
+    bus.writeto(0x39, b"\x81")
