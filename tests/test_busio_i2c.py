@@ -1,5 +1,6 @@
 """Shared I2C transfers without a PSLab board."""
 
+from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, call, patch
 
 import pytest
@@ -8,6 +9,7 @@ import pslab.protocol as CP
 from pslab.bus import busio
 from pslab.bus.i2c import I2CSlave
 from pslab.connection import ConnectionHandler
+from pslab.connection.wlan import WLANHandler
 from pslab.external.bmp180 import BMP180
 
 
@@ -104,3 +106,36 @@ def test_slave_write_reports_bus_collision(device):
     device.get_ack.return_value = 0x21
     with pytest.raises(OSError, match="status 2"):
         slave.write_byte(0)
+
+
+def test_deinit_from_another_thread_leaves_transfer_open(device):
+    bus = busio.I2C(device)
+    bus.writeto(0x39, b"\x80", stop=False)
+    device.reset_mock()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(bus.deinit).result()
+    device.send_byte.assert_not_called()
+    bus.deinit()
+    assert device.send_byte.call_args == call(CP.I2C_STOP)
+
+
+def test_context_preserves_body_error_when_stop_fails(device):
+    with pytest.raises(ValueError, match="body") as error:
+        with busio.I2C(device) as bus:
+            bus.writeto(0x39, b"\x80", stop=False)
+            device.get_ack.side_effect = TimeoutError
+            raise ValueError("body")
+
+    assert isinstance(error.value.__cause__, TimeoutError)
+    device.disconnect.assert_called_once_with()
+
+
+def test_wlan_eof_during_slave_read_releases_bus():
+    with patch("pslab.connection.wlan.socket.socket") as socket:
+        device = WLANHandler()
+    socket.return_value.recv.side_effect = [b"\x01", b""]
+    slave = I2CSlave(0x39, device)
+    with pytest.raises(ConnectionError):
+        slave.read(2)
+    socket.return_value.close.assert_called_once_with()
+    assert not slave._state.lock.locked()
