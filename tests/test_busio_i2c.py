@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import Mock, call, patch
 
 import pytest
+from serial import SerialTimeoutException
 
 import pslab.protocol as CP
 from pslab.bus import busio
@@ -176,3 +177,55 @@ def test_abandoned_write_stop_timeout_requires_reconnect(device):
     device.connect()
     device.get_ack.side_effect = None
     bus.writeto(0x39, b"\x81")
+
+
+@pytest.mark.parametrize("continuation", [False, True])
+@pytest.mark.parametrize("ack, error", [(0x11, busio.I2CNackError), (0x21, OSError)])
+def test_write_address_status(device, continuation, ack, error):
+    bus = busio.I2C(device)
+    if continuation:
+        bus.writeto(0x39, b"\x80", stop=False)
+    device.get_ack.side_effect = [ack, 1]
+    with pytest.raises(error) as caught:
+        bus.writeto(0x39, b"\x81", stop=False)
+    assert type(caught.value) is error
+    assert device.send_byte.call_args == call(CP.I2C_STOP)
+
+
+@pytest.mark.parametrize("combined", [False, True])
+def test_empty_read_checks_address_without_consuming_data(device, combined):
+    bus = busio.I2C(device)
+    data = bytearray(b"abc")
+    device.reset_mock()
+    if combined:
+        bus.writeto_then_readfrom(0x39, b"\x80", memoryview(data), in_end=0)
+    else:
+        bus.readfrom_into(0x39, data, start=1, end=1)
+    assert data == b"abc"
+    device.get_byte.assert_not_called()
+    assert call((0x39 << 1) | 1) in device.send_byte.call_args_list
+    assert device.send_byte.call_args == call(CP.I2C_STOP)
+
+
+@pytest.mark.parametrize("operation", ["write", "ping", "continued_write"])
+def test_serial_timeout_disconnects_without_sending_stop(device, operation):
+    bus = busio.I2C(device)
+    slave = I2CSlave(0x39, device)
+    if operation == "continued_write":
+        bus.writeto(0x39, b"\x80", stop=False)
+    device.reset_mock()
+    timeout = SerialTimeoutException("write timed out")
+    device.send_byte.side_effect = [None, None, timeout]
+    with pytest.raises(SerialTimeoutException) as caught:
+        if operation == "write":
+            slave.write_byte(1)
+        elif operation == "ping":
+            slave.ping()
+        else:
+            bus.writeto(0x39, b"\x81")
+    assert caught.value is timeout
+    assert device.send_byte.call_count == 3
+    device.disconnect.assert_called_once_with()
+    device.connect()
+    device.send_byte.side_effect = None
+    assert slave.ping()
