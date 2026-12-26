@@ -29,8 +29,10 @@ Get gyro reading from BNO055 using adafruit_bno055, board(just a wrapper for bus
 """
 
 import time
+from contextlib import contextmanager, suppress
 from enum import Enum
 from itertools import zip_longest
+from threading import current_thread
 from typing import List, Union, Optional
 
 from pslab.bus.i2c import _I2CPrimitive
@@ -40,6 +42,7 @@ from pslab.connection import ConnectionHandler
 
 __all__ = (
     "I2C",
+    "I2CNackError",
     "SPI",
     "UART",
 )
@@ -47,8 +50,18 @@ ReadableBuffer = Union[bytes, bytearray, memoryview]
 WriteableBuffer = Union[bytearray, memoryview]
 
 
+class I2CNackError(OSError):
+    """The peripheral rejected an I2C write."""
+
+
 class I2C(_I2CPrimitive):
     """Busio I2C Class for CircuitPython Compatibility.
+
+    A timeout closes the connection to discard late responses. Reconnect the
+    device before retrying.
+
+    After a write with stop=False, finish the transfer or call deinit() on
+    the same thread before discarding the adapter.
 
     Parameters
     ----------
@@ -67,12 +80,27 @@ class I2C(_I2CPrimitive):
     ):
         # 125 kHz is as low as the PSLab can go.
         super().__init__(device)
-        self._init()
-        self._configure(frequency)
+        with self._transfer():
+            self._init()
+            self._configure(frequency)
 
     def deinit(self) -> None:
-        """Just a dummy method."""
-        pass
+        """End any unfinished write owned by this adapter."""
+        with self._state.lock:
+            owner = self._state.owner
+            if owner and owner[0] is self:
+                if owner[1] is current_thread() or not owner[1].is_alive():
+                    self._finish_write()
+
+    def _finish_write(self) -> None:
+        """Release the pending write while holding the connection lock."""
+        self._state.owner = None
+        try:
+            self._stop()
+        except (OSError, RuntimeError):
+            with suppress(OSError, RuntimeError):
+                self._device.disconnect()
+            raise
 
     def __enter__(self):
         """Just a dummy context manager."""
@@ -80,7 +108,12 @@ class I2C(_I2CPrimitive):
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:
         """Call :meth:`deinit` on context exit."""
-        self.deinit()
+        try:
+            self.deinit()
+        except (OSError, RuntimeError) as cleanup_error:
+            if exc_val is not None:
+                raise exc_val from cleanup_error
+            raise
 
     def scan(self) -> List[int]:
         """Scan all I2C addresses between 0x08 and 0x77 inclusive.
@@ -100,6 +133,36 @@ class I2C(_I2CPrimitive):
         """Just a dummy method."""
         pass
 
+    @contextmanager
+    def _transaction(self, address: int, mode: int, *, stop: bool = True):
+        """Use a repeated START when continuing a no-stop write."""
+        with self._transfer(continuation=True):
+            if self._i2c_mode is not None and self._state.owner is None:
+                raise RuntimeError("An I2C transaction is already active")
+            start = self._restart if self._state.owner else self._start
+            self._state.owner = None
+            try:
+                status = start(address, mode)
+                if mode == self._WRITE:
+                    self._check_write_status(address, status)
+                elif status:
+                    raise OSError(f"Address 0x{address:02x} not acknowledged")
+                yield
+            except self._TRANSFER_TIMEOUTS:
+                raise
+            except BaseException as error:
+                try:
+                    self._stop()
+                except (OSError, RuntimeError) as cleanup_error:
+                    with suppress(OSError, RuntimeError):
+                        self._device.disconnect()
+                    raise error from cleanup_error
+                raise
+            if stop:
+                self._stop()
+            else:
+                self._state.owner = (self, current_thread())
+
     def readfrom_into(
         self, address: int, buffer: WriteableBuffer, *, start: int = 0, end: int = None
     ) -> None:
@@ -118,9 +181,8 @@ class I2C(_I2CPrimitive):
         """
         end = len(buffer) if end is None else end
         bytes_to_read = end - start
-        self._start(address, 1)
-        buffer[start:end] = self._read(bytes_to_read)
-        self._stop()
+        with self._transaction(address, 1):
+            buffer[start:end] = self._read(bytes_to_read)
 
     def writeto(
         self,
@@ -148,11 +210,24 @@ class I2C(_I2CPrimitive):
         """
         end = len(buffer) if end is None else end
 
-        if stop:
-            self._write_bulk(address, buffer[start:end])
+        if stop and self._state.owner is None:
+            with self._transfer():
+                status = self._write_bulk(address, buffer[start:end])
+                self._check_write_status(address, status)
         else:
-            self._start(address, 0)
-            self._send(buffer[start:end])
+            with self._transaction(address, 0, stop=stop):
+                self._write_bytes(address, buffer[start:end])
+
+    def _write_bytes(self, address: int, data: ReadableBuffer) -> None:
+        for byte in data:
+            self._check_write_status(address, self._send_byte(byte))
+
+    @staticmethod
+    def _check_write_status(address: int, status: int) -> None:
+        if status == 1:
+            raise I2CNackError(f"I2C write to 0x{address:02x} not acknowledged")
+        if status:
+            raise OSError(f"I2C write failed with status {status}")
 
     def writeto_then_readfrom(
         self,
@@ -187,11 +262,11 @@ class I2C(_I2CPrimitive):
         out_end = len(buffer_out) if out_end is None else out_end
         in_end = len(buffer_in) if in_end is None else in_end
         bytes_to_read = in_end - in_start
-        self._start(address, 0)
-        self._send(buffer_out[out_start:out_end])
-        self._restart(address, 1)
-        buffer_in[in_start:in_end] = self._read(bytes_to_read)
-        self._stop()
+        with self._transaction(address, 0):
+            self._write_bytes(address, buffer_out[out_start:out_end])
+            if self._restart(address, 1):
+                raise OSError(f"Read address 0x{address:02x} not acknowledged")
+            buffer_in[in_start:in_end] = self._read(bytes_to_read)
 
 
 class SPI(_SPIPrimitive):
