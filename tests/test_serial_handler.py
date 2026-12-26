@@ -105,17 +105,36 @@ def test_send_byte(mock_serial, mock_handler):
     mock_serial().write.assert_called_with(CP.Byte.pack(0xFF))
 
 
-def test_receive(mock_serial, mock_handler):
-    mock_serial().read.return_value = CP.Byte.pack(0xFF)
-    r = mock_handler.get_byte()
+@pytest.fixture
+def byte_reader(mocker, mock_serial):
+    mocker.patch("pslab.connection._serial._check_serial_access_permission")
+    return SerialHandler(PORT)
+
+
+@pytest.mark.parametrize("value", [0, 0xFF])
+def test_receive(mock_serial, byte_reader, value):
+    mock_serial().read.return_value = CP.Byte.pack(value)
+    assert byte_reader.get_byte() == value
     mock_serial().read.assert_called_with(1)
-    assert r == 0xFF
 
 
-def test_receive_failure(mock_serial, mock_handler):
+def test_receive_failure(mock_serial, byte_reader):
     mock_serial().read.return_value = b""
-    with pytest.raises(SerialException):
-        mock_handler.get_byte()
+    with pytest.raises(TimeoutError):
+        byte_reader.get_byte()
+
+
+@pytest.mark.parametrize("method, size", [("get_int", 2), ("get_long", 4)])
+def test_integer_reads(mock_serial, byte_reader, method, size):
+    read = getattr(byte_reader, method)
+    data = bytes(range(1, size + 1))
+    for length in range(size):
+        mock_serial().read.return_value = data[:length]
+        with pytest.raises(TimeoutError):
+            read()
+
+    mock_serial().read.return_value = data
+    assert read() == int.from_bytes(data, "little")
 
 
 def test_get_integer_unsupported_size(mock_serial, mock_handler):

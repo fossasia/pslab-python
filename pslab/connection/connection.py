@@ -70,14 +70,23 @@ class ConnectionHandler(ABC):
         """
         ...
 
+    def _read_integer(self, size: int) -> int:
+        data = self.read(size)
+        if len(data) != size:
+            raise TimeoutError(f"Expected {size} bytes, received {len(data)}")
+        return int.from_bytes(data, byteorder="little")
+
     def get_byte(self) -> int:
-        """Read a single one-byte of integer value.
+        """Read one byte, raising TimeoutError if no data arrives.
 
         Returns
         -------
         int
         """
-        return int.from_bytes(self.read(1), byteorder="little")
+        data = self.read(1)
+        if not data:
+            raise TimeoutError("Timed out waiting for a byte")
+        return data[0]
 
     def get_int(self) -> int:
         """Read a single two-byte integer value.
@@ -86,7 +95,7 @@ class ConnectionHandler(ABC):
         -------
         int
         """
-        return int.from_bytes(self.read(2), byteorder="little")
+        return self._read_integer(2)
 
     def get_long(self) -> int:
         """Read a single four-byte integer value.
@@ -95,7 +104,7 @@ class ConnectionHandler(ABC):
         -------
         int
         """
-        return int.from_bytes(self.read(4), byteorder="little")
+        return self._read_integer(4)
 
     def send_byte(self, data: int | bytes) -> None:
         """Write a single one-byte integer value.
