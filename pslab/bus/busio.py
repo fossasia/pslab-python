@@ -142,10 +142,13 @@ class I2C(_I2CPrimitive):
             start = self._restart if self._state.owner else self._start
             self._state.owner = None
             try:
-                if start(address, mode):
+                status = start(address, mode)
+                if mode == self._WRITE:
+                    self._check_write_status(address, status)
+                elif status:
                     raise OSError(f"Address 0x{address:02x} not acknowledged")
                 yield
-            except TimeoutError:
+            except self._TRANSFER_TIMEOUTS:
                 raise
             except BaseException as error:
                 try:

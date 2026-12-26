@@ -23,6 +23,8 @@ from contextlib import contextmanager, suppress
 from threading import Lock, current_thread
 from typing import List
 
+from serial import SerialTimeoutException
+
 import pslab.protocol as CP
 from pslab.connection import ConnectionHandler, autoconnect
 from pslab.external.sensorlist import sensors
@@ -60,6 +62,7 @@ class _I2CPrimitive:
     # Specs say typical delay is 110 ns to 130 ns; 150 ns from testing.
     _SCL_DELAY = 150e-9
 
+    _TRANSFER_TIMEOUTS = (TimeoutError, SerialTimeoutException)
     _ACK = 0
     _READ = 1
     _WRITE = 0
@@ -81,7 +84,7 @@ class _I2CPrimitive:
                 raise RuntimeError("Another I2C transfer is active")
             try:
                 yield
-            except TimeoutError:
+            except self._TRANSFER_TIMEOUTS:
                 # A late ACK could be mistaken for the next command's response.
                 self._state.owner = None
                 self._running = False
@@ -421,6 +424,8 @@ class _I2CPrimitive:
             Read data as a bytearray.
         """
         data = bytearray()
+        if bytes_to_read == 0:
+            return data
 
         for _ in range(bytes_to_read - 1):
             data.append(self._read_more())
@@ -558,7 +563,7 @@ class I2CSlave(_I2CPrimitive):
         with self._transfer():
             try:
                 response = self._start(self.address, self._WRITE)
-            except TimeoutError:
+            except self._TRANSFER_TIMEOUTS:
                 # The transfer handler disconnects without consuming a late ACK.
                 raise
             except (OSError, RuntimeError) as error:
