@@ -264,7 +264,7 @@ class _SPIPrimitive:
             If given bits per word not supported by PSLab board.
         """
         command = self._TRANSFER_COMMANDS_MAP.get(bits)
-        interger_type = self._INTEGER_TYPE_MAP.get(bits)
+        word = self._INTEGER_TYPE_MAP.get(bits)
 
         if not command:
             raise ValueError(
@@ -274,8 +274,8 @@ class _SPIPrimitive:
 
         self._device.send_byte(CP.SPI_HEADER)
         self._device.send_byte(command)
-        self._device.write(interger_type.pack(data))
-        data_in = interger_type.unpack(self._device.read(bits))[0]
+        self._device.write(word.pack(data))
+        data_in = word.unpack(self._device.read(word.size))[0]
         self._device.get_ack()
 
         return data_in
