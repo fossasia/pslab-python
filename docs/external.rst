@@ -6,14 +6,6 @@ External devices
     :undoc-members:
     :show-inheritance:
 
-motor
------
-
-.. automodule:: pslab.external.motor
-    :members:
-    :undoc-members:
-    :show-inheritance:
-
 BH1750
 ------
 
@@ -37,3 +29,11 @@ Access to a shared PSLab connection must be serialized by the caller. In
 particular, do not read measurements and change the range concurrently from
 different threads; the bus adapter's ``try_lock`` and ``unlock`` methods are
 placeholders, not synchronization primitives.
+
+motor
+-----
+
+.. automodule:: pslab.external.motor
+    :members:
+    :undoc-members:
+    :show-inheritance:
