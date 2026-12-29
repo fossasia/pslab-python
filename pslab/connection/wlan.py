@@ -84,6 +84,9 @@ class WLANHandler(ConnectionHandler):
 
         while remaining > 0:
             chunk = self._sock.recv(min(remaining, buf_size))
+            if not chunk:
+                self.disconnect()
+                raise ConnectionError("WLAN connection closed during read")
             received += chunk
             remaining -= len(chunk)
 
