@@ -159,7 +159,7 @@ class I2C(_I2CPrimitive):
                     raise error from cleanup_error
                 raise
             if stop:
-                self._stop()
+                self._finish_transfer()
             else:
                 self._state.owner = (self, current_thread())
 

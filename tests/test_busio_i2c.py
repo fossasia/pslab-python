@@ -202,7 +202,7 @@ def test_empty_read_checks_address_without_consuming_data(device, combined):
     else:
         bus.readfrom_into(0x39, data, start=1, end=1)
     assert data == b"abc"
-    device.get_byte.assert_not_called()
+    device.read.assert_not_called()
     assert call((0x39 << 1) | 1) in device.send_byte.call_args_list
     assert device.send_byte.call_args == call(CP.I2C_STOP)
 
@@ -228,4 +228,38 @@ def test_serial_timeout_disconnects_without_sending_stop(device, operation):
     device.disconnect.assert_called_once_with()
     device.connect()
     device.send_byte.side_effect = None
+    assert slave.ping()
+
+
+@pytest.mark.parametrize("missing", [0, 1])
+def test_missing_data_byte_does_not_consume_ack(device, missing):
+    bus = busio.I2C(device)
+    device.reset_mock()
+    device.read.side_effect = [b"\x00"] * missing + [b"", b"\x01"]
+    data = bytearray(b"ab")
+
+    with pytest.raises(TimeoutError):
+        bus.readfrom_into(0x39, data)
+
+    assert data == b"ab"
+    assert device.get_ack.call_count == 1 + missing
+    assert call(CP.I2C_STOP) not in device.send_byte.call_args_list
+    device.disconnect.assert_called_once_with()
+
+
+@pytest.mark.parametrize("ping", [True, False])
+def test_invalid_stop_ack_disconnects_and_releases_bus(device, ping):
+    bus = busio.I2C(device)
+    slave = I2CSlave(0x39, device)
+    device.get_ack.side_effect = [1, RuntimeError("invalid STOP ACK")]
+
+    with pytest.raises(RuntimeError, match="invalid STOP ACK"):
+        if ping:
+            slave.ping()
+        else:
+            bus.readfrom_into(0x39, bytearray())
+
+    device.disconnect.assert_called_once_with()
+    device.connect()
+    device.get_ack.side_effect = None
     assert slave.ping()

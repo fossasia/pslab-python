@@ -61,7 +61,7 @@ def test_read_measurement(bus, address, data, lux):
     sensor = connect(i2c, address=address)
     sensor.setRange("1000mLx")
     device.reset_mock()
-    device.get_byte.side_effect = data * 2
+    device.read.side_effect = [bytes([byte]) for byte in data * 2]
 
     for _ in range(2):
         assert sensor.getRaw() == [lux]
@@ -75,11 +75,11 @@ def test_read_measurement(bus, address, data, lux):
             call.get_ack(),
             call.send_byte(CP.I2C_HEADER),
             call.send_byte(CP.I2C_READ_MORE),
-            call.get_byte(),
+            call.read(1),
             call.get_ack(),
             call.send_byte(CP.I2C_HEADER),
             call.send_byte(CP.I2C_READ_END),
-            call.get_byte(),
+            call.read(1),
             call.get_ack(),
             call.send_byte(CP.I2C_HEADER),
             call.send_byte(CP.I2C_STOP),
@@ -98,8 +98,8 @@ def test_read_recovers_after_communication_error(bus, failure):
     error = TimeoutError("communication timed out")
     if failure == "data_and_stop":
         error = OSError("read failed")
-    device.get_byte.side_effect = (
-        [error] if failure in ("data", "data_and_stop") else [1, 32]
+    device.read.side_effect = (
+        [error] if failure in ("data", "data_and_stop") else [b"\x01", b"\x20"]
     )
     device.get_ack.side_effect = {
         "data": [1, 1],
@@ -118,7 +118,7 @@ def test_read_recovers_after_communication_error(bus, failure):
     assert not i2c._running
     device.reset_mock()
     device.get_ack.side_effect = None
-    device.get_byte.side_effect = [1, 32]
+    device.read.side_effect = [b"\x01", b"\x20"]
     assert sensor.getRaw() == [240]
     assert device.mock_calls == [
         call.send_byte(CP.I2C_HEADER),
@@ -127,11 +127,11 @@ def test_read_recovers_after_communication_error(bus, failure):
         call.get_ack(),
         call.send_byte(CP.I2C_HEADER),
         call.send_byte(CP.I2C_READ_MORE),
-        call.get_byte(),
+        call.read(1),
         call.get_ack(),
         call.send_byte(CP.I2C_HEADER),
         call.send_byte(CP.I2C_READ_END),
-        call.get_byte(),
+        call.read(1),
         call.get_ack(),
         call.send_byte(CP.I2C_HEADER),
         call.send_byte(CP.I2C_STOP),

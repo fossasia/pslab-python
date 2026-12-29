@@ -229,6 +229,17 @@ class _I2CPrimitive:
                 self._running = False
                 self._i2c_mode = None
 
+    def _finish_transfer(self):
+        """Stop a successful transfer, leaving timeout recovery to _transfer."""
+        try:
+            self._stop()
+        except self._TRANSFER_TIMEOUTS:
+            raise
+        except (OSError, RuntimeError):
+            with suppress(OSError, RuntimeError):
+                self._device.disconnect()
+            raise
+
     def _wait(self):
         """Wait for I2C."""
         self._device.send_byte(CP.I2C_HEADER)
@@ -365,6 +376,15 @@ class _I2CPrimitive:
 
         return self._device.get_ack() >> 4
 
+    def _read_byte(self, command) -> int:
+        self._device.send_byte(CP.I2C_HEADER)
+        self._device.send_byte(command)
+        data = self._device.read(1)
+        if not data:
+            raise TimeoutError("Timed out reading I2C data byte")
+        self._device.get_ack()
+        return data[0]
+
     def _read_more(self) -> int:
         """Read data from I2C then send ACK.
 
@@ -378,12 +398,7 @@ class _I2CPrimitive:
         data : int
             A byte interpreted as a uint8.
         """
-        self._device.send_byte(CP.I2C_HEADER)
-        self._device.send_byte(CP.I2C_READ_MORE)
-        data = self._device.get_byte()
-        self._device.get_ack()
-
-        return data
+        return self._read_byte(CP.I2C_READ_MORE)
 
     def _read_end(self) -> int:
         """Read data from I2C then send NACK.
@@ -398,12 +413,7 @@ class _I2CPrimitive:
         data : int
             A byte interpreted as a uint8.
         """
-        self._device.send_byte(CP.I2C_HEADER)
-        self._device.send_byte(CP.I2C_READ_END)
-        data = self._device.get_byte()
-        self._device.get_ack()
-
-        return data
+        return self._read_byte(CP.I2C_READ_END)
 
     def _read(self, bytes_to_read: int) -> bytearray:
         """Read data from I2C.
@@ -574,7 +584,7 @@ class I2CSlave(_I2CPrimitive):
                         self._device.disconnect()
                     raise error from cleanup_error
                 raise
-            self._stop()
+            self._finish_transfer()
 
         return response == self._ACK
 
