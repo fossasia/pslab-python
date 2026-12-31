@@ -499,10 +499,10 @@ class UART(_UARTPrimitive):
                 data.append(char)
                 total_read += 1
 
-            if nbytes and total_read == nbytes:
-                break
-
-            time.sleep(0.01)
+                if nbytes and total_read == nbytes:
+                    break
+            else:
+                time.sleep(0.01)
 
         return bytes(data) if data else None
 
