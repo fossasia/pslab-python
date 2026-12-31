@@ -294,22 +294,24 @@ class WaveformGenerator:
         self._load_table(channel, points, "custom")
 
     def _load_table(self, channel, points, mode="custom"):
-        self._channels[channel].wavetype = mode
-        self._channels[channel].waveform_table = points
+        ch = self._channels[channel]
+        ch.wavetype = mode
+        ch.waveform_table = points
         logger.info(f"Reloaded waveform table for {channel}: {mode}.")
-        self._device.send_byte(CP.WAVEGEN)
 
-        if self._channels[channel].name == "SI1":
-            self._device.send_byte(CP.LOAD_WAVEFORM1)
-        else:
-            self._device.send_byte(CP.LOAD_WAVEFORM2)
+        device = self._device
+        send_byte = device.send_byte
+        send_int = device.send_int
 
-        for val in self._channels[channel].waveform_table:
-            self._device.send_int(val)
-        for val in self._channels[channel].lowres_waveform_table:
-            self._device.send_byte(val)
+        send_byte(CP.WAVEGEN)
+        send_byte(CP.LOAD_WAVEFORM1 if ch.name == "SI1" else CP.LOAD_WAVEFORM2)
 
-        self._device.get_ack()
+        for val in ch.waveform_table:
+            send_int(val)
+        for val in ch.lowres_waveform_table:
+            send_byte(val)
+
+        device.get_ack()
 
 
 class PWMGenerator:
