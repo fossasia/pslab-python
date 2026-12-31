@@ -4,7 +4,6 @@ import time
 from typing import Tuple
 
 import numpy as np
-from scipy.optimize import curve_fit
 
 import pslab.protocol as CP
 from pslab.connection import ConnectionHandler
@@ -242,6 +241,8 @@ class Multimeter(Oscilloscope):
             return v_init * np.exp(-x / rc_time_constant)
 
         # Solve discharging_capacitor_voltage for rc_time_constant.
+        from scipy.optimize import curve_fit
+
         rc_time_constant_guess = (-x[1:] / np.log(y[1:] / y[0])).mean()
         guess = [y[0], rc_time_constant_guess]
         popt, _ = curve_fit(discharging_capacitor_voltage, x, y, guess)
