@@ -231,9 +231,15 @@ class AnalogOutput:
     @waveform_table.setter
     def waveform_table(self, points: np.ndarray):
         points_arr = np.asarray(points)
+        if points_arr.ndim != 1:
+            raise ValueError("Waveform table must be a 1-dimensional sequence.")
+        if points_arr.dtype == np.bool_:
+            points_arr = points_arr.astype(np.int16)
         r_min, r_max = self.RANGE
-        if points_arr.max() - points_arr.min() > r_max - r_min:
-            logger.warning(f"Analog output {self.name} saturated.")
+        if points_arr.size:
+            span = float(np.nanmax(points_arr)) - float(np.nanmin(points_arr))
+            if span > r_max - r_min:
+                logger.warning(f"Analog output {self.name} saturated.")
         self._waveform_table = np.clip(points_arr, r_min, r_max)
 
     @property

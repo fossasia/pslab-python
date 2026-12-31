@@ -6,7 +6,9 @@ SI2. PWMGenerator can output square waveforms on pins SQ1, SQ2, SQ3, and SQ4.
 """
 
 import logging
+import threading
 from typing import Callable, List, Tuple, Union
+from weakref import WeakKeyDictionary
 
 import numpy as np
 
@@ -18,6 +20,25 @@ from pslab.instrument.digital import DigitalOutput, DIGITAL_OUTPUTS
 logger = logging.getLogger(__name__)
 
 _PRESCALERS = [1, 8, 64, 256]
+_DEVICE_LOCKS_GUARD = threading.Lock()
+_DEVICE_LOCKS: WeakKeyDictionary[object, threading.Lock] = WeakKeyDictionary()
+
+
+def _get_device_lock(device: object) -> threading.Lock:
+    lock = getattr(device, "_wavegen_lock", None)
+    if lock is not None:
+        return lock
+    with _DEVICE_LOCKS_GUARD:
+        lock = getattr(device, "_wavegen_lock", None)
+        if lock is None:
+            lock = _DEVICE_LOCKS.get(device)
+            if lock is None:
+                lock = threading.Lock()
+                try:
+                    setattr(device, "_wavegen_lock", lock)
+                except AttributeError:
+                    _DEVICE_LOCKS[device] = lock
+        return lock
 
 
 def _listify(channel, maxlen, *args):
@@ -120,6 +141,7 @@ class WaveformGenerator:
     def __init__(self, device: ConnectionHandler | None = None):
         self._channels = {n: AnalogOutput(n) for n in ("SI1", "SI2")}
         self._device = device if device is not None else autoconnect()
+        self._lock = _get_device_lock(self._device)
 
     def generate(
         self,
@@ -294,24 +316,25 @@ class WaveformGenerator:
         self._load_table(channel, points, "custom")
 
     def _load_table(self, channel, points, mode="custom"):
-        ch = self._channels[channel]
-        ch.wavetype = mode
-        ch.waveform_table = points
-        logger.info(f"Reloaded waveform table for {channel}: {mode}.")
+        with _get_device_lock(self._device):
+            ch = self._channels[channel]
+            ch.wavetype = mode
+            ch.waveform_table = points
+            logger.info(f"Reloaded waveform table for {channel}: {mode}.")
 
-        device = self._device
-        send_byte = device.send_byte
-        send_int = device.send_int
+            device = self._device
+            send_byte = device.send_byte
+            send_int = device.send_int
 
-        send_byte(CP.WAVEGEN)
-        send_byte(CP.LOAD_WAVEFORM1 if ch.name == "SI1" else CP.LOAD_WAVEFORM2)
+            send_byte(CP.WAVEGEN)
+            send_byte(CP.LOAD_WAVEFORM1 if ch.name == "SI1" else CP.LOAD_WAVEFORM2)
 
-        for val in ch.waveform_table:
-            send_int(val)
-        for val in ch.lowres_waveform_table:
-            send_byte(val)
+            for val in ch.waveform_table:
+                send_int(val)
+            for val in ch.lowres_waveform_table:
+                send_byte(val)
 
-        device.get_ack()
+            device.get_ack()
 
 
 class PWMGenerator:

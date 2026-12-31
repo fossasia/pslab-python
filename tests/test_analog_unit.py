@@ -1,8 +1,10 @@
 """Hardware-free unit tests for AnalogOutput and WaveformGenerator._load_table."""
 
 import logging
+import threading
 
 import numpy as np
+import pytest
 
 from pslab.instrument.analog import AnalogOutput
 from pslab.instrument.waveform_generator import WaveformGenerator
@@ -17,18 +19,16 @@ def _reference_normalize(points: np.ndarray, norm: int) -> list:
 
 class _RecordingDevice:
     def __init__(self):
-        self.bytes_sent = []
-        self.ints_sent = []
-        self.acks = 0
+        self.events = []
 
     def send_byte(self, val):
-        self.bytes_sent.append(val)
+        self.events.append(("byte", val))
 
     def send_int(self, val):
-        self.ints_sent.append(val)
+        self.events.append(("int", val))
 
     def get_ack(self):
-        self.acks += 1
+        self.events.append(("ack",))
         return 1
 
 
@@ -68,6 +68,45 @@ def test_analog_output_saturation_warning(caplog):
     assert "Analog output SI1 saturated." in caplog.text
 
 
+def test_analog_output_boolean_list():
+    dev = _RecordingDevice()
+    wg = WaveformGenerator(device=dev)
+    pts = [False, True] * 256
+
+    wg.load_table("SI1", pts)
+    pts_arr = np.asarray(pts, dtype=np.int16)
+    expected = (
+        [("byte", CP.WAVEGEN), ("byte", CP.LOAD_WAVEFORM1)]
+        + [("int", v) for v in _reference_normalize(pts_arr, 511)]
+        + [("byte", v) for v in _reference_normalize(pts_arr[::16], 63)]
+        + [("ack",)]
+    )
+    assert dev.events == expected
+
+
+@pytest.mark.parametrize("bad_points", [1.0, np.array(1.0), np.zeros((2, 256))])
+def test_analog_output_rejects_non_1d(bad_points):
+    ao = AnalogOutput("SI1")
+    with pytest.raises(ValueError, match="1-dimensional"):
+        ao.waveform_table = bad_points
+
+
+def test_analog_output_large_int64_span_saturation_warning(caplog):
+    ao = AnalogOutput("SI1")
+    pts = [-(2**62)] + [0] * 510 + [2**62]
+    with caplog.at_level(logging.WARNING):
+        ao.waveform_table = pts
+    assert "Analog output SI1 saturated." in caplog.text
+
+
+def test_analog_output_nan_with_out_of_range_saturation_warning(caplog):
+    ao = AnalogOutput("SI1")
+    pts = [np.nan, -4.0, 4.0] + [0.0] * 509
+    with caplog.at_level(logging.WARNING):
+        ao.waveform_table = pts
+    assert "Analog output SI1 saturated." in caplog.text
+
+
 def test_waveform_generator_load_table_protocol():
     dev = _RecordingDevice()
     wg = WaveformGenerator(device=dev)
@@ -75,14 +114,63 @@ def test_waveform_generator_load_table_protocol():
 
     wg._load_table("SI1", pts, "sine")
     assert wg._channels["SI1"].wavetype == "sine"
-    assert dev.bytes_sent[:2] == [CP.WAVEGEN, CP.LOAD_WAVEFORM1]
-    assert dev.ints_sent == _reference_normalize(pts, 511)
-    assert dev.bytes_sent[2:] == _reference_normalize(pts[::16], 63)
-    assert dev.acks == 1
+    expected_si1 = (
+        [("byte", CP.WAVEGEN), ("byte", CP.LOAD_WAVEFORM1)]
+        + [("int", v) for v in _reference_normalize(pts, 511)]
+        + [("byte", v) for v in _reference_normalize(pts[::16], 63)]
+        + [("ack",)]
+    )
+    assert dev.events == expected_si1
 
     dev2 = _RecordingDevice()
     wg2 = WaveformGenerator(device=dev2)
     wg2._load_table("SI2", pts, "custom")
     assert wg2._channels["SI2"].wavetype == "custom"
-    assert dev2.bytes_sent[:2] == [CP.WAVEGEN, CP.LOAD_WAVEFORM2]
-    assert dev2.acks == 1
+    expected_si2 = (
+        [("byte", CP.WAVEGEN), ("byte", CP.LOAD_WAVEFORM2)]
+        + [("int", v) for v in _reference_normalize(pts, 511)]
+        + [("byte", v) for v in _reference_normalize(pts[::16], 63)]
+        + [("ack",)]
+    )
+    assert dev2.events == expected_si2
+
+
+def test_waveform_generator_concurrent_load_table_serialized():
+    dev = _RecordingDevice()
+    wg1 = WaveformGenerator(device=dev)
+    wg2 = WaveformGenerator(device=dev)
+    pts1 = np.full(512, -3.3)
+    pts2 = np.full(512, 3.3)
+
+    expected_si1 = (
+        [("byte", CP.WAVEGEN), ("byte", CP.LOAD_WAVEFORM1)]
+        + [("int", v) for v in _reference_normalize(pts1, 511)]
+        + [("byte", v) for v in _reference_normalize(pts1[::16], 63)]
+        + [("ack",)]
+    )
+    expected_si2 = (
+        [("byte", CP.WAVEGEN), ("byte", CP.LOAD_WAVEFORM2)]
+        + [("int", v) for v in _reference_normalize(pts2, 511)]
+        + [("byte", v) for v in _reference_normalize(pts2[::16], 63)]
+        + [("ack",)]
+    )
+
+    barrier = threading.Barrier(2)
+    errors = []
+
+    def upload(wg, channel, pts):
+        try:
+            barrier.wait()
+            wg.load_table(channel, pts)
+        except Exception as exc:  # pragma: no cover - surfaced by assertion
+            errors.append(exc)
+
+    t1 = threading.Thread(target=upload, args=(wg1, "SI1", pts1))
+    t2 = threading.Thread(target=upload, args=(wg2, "SI2", pts2))
+    t1.start()
+    t2.start()
+    t1.join()
+    t2.join()
+
+    assert not errors
+    assert dev.events in (expected_si1 + expected_si2, expected_si2 + expected_si1)
