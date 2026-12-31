@@ -230,9 +230,17 @@ class AnalogOutput:
 
     @waveform_table.setter
     def waveform_table(self, points: np.ndarray):
-        if max(points) - min(points) > self.RANGE[1] - self.RANGE[0]:
-            logger.warning(f"Analog output {self.name} saturated.")
-        self._waveform_table = np.clip(points, self.RANGE[0], self.RANGE[1])
+        points_arr = np.asarray(points)
+        if points_arr.ndim != 1:
+            raise ValueError("Waveform table must be a 1-dimensional sequence.")
+        if points_arr.dtype == np.bool_:
+            points_arr = points_arr.astype(np.int16)
+        r_min, r_max = self.RANGE
+        if points_arr.size:
+            span = float(np.nanmax(points_arr)) - float(np.nanmin(points_arr))
+            if span > r_max - r_min:
+                logger.warning(f"Analog output {self.name} saturated.")
+        self._waveform_table = np.clip(points_arr, r_min, r_max)
 
     @property
     def lowres_waveform_table(self) -> np.ndarray:
@@ -242,5 +250,6 @@ class AnalogOutput:
 
     def _range_normalize(self, x: np.ndarray, norm: int = 1) -> np.ndarray:
         """Normalize waveform table to the digital output range."""
-        x = (x - self.RANGE[0]) / (self.RANGE[1] - self.RANGE[0]) * norm
-        return np.int16(np.round(x)).tolist()
+        r_min, r_max = self.RANGE
+        x = (x - r_min) / (r_max - r_min) * norm
+        return np.rint(x).astype(np.int16).tolist()
