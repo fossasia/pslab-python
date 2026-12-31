@@ -6,8 +6,12 @@ running the tests, connect:
     RxD2->SQ1 | PGC2 -> SQ1 (for v5)
 """
 
+from collections import deque
+
 import pytest
 
+from pslab.bus import busio
+from pslab.bus.busio import UART as BusioUART
 from pslab.bus.uart import UART
 from pslab.instrument.logic_analyzer import LogicAnalyzer
 from pslab.instrument.waveform_generator import PWMGenerator
@@ -82,3 +86,67 @@ def test_read_int(pwm: PWMGenerator, uart: UART):
     value = uart.read_int()
 
     assert value in (0x5555, 0x55AA, 0xAA55, 0xAAAA)
+
+
+class _FakeUARTDevice:
+    """In-memory byte buffer backing a mocked busio.UART without hardware."""
+
+    def __init__(self, initial: bytes = b""):
+        self.buf = deque(initial)
+
+    def read_status(self) -> int:
+        return 1 if self.buf else 0
+
+    def read_byte(self) -> int:
+        return self.buf.popleft()
+
+
+def _make_mock_busio_uart(initial: bytes = b"", timeout: float = 0.02) -> BusioUART:
+    uart = BusioUART.__new__(BusioUART)
+    uart._timeout = timeout
+    fake = _FakeUARTDevice(initial)
+    uart._read_uart_status = fake.read_status
+    uart._read_byte = fake.read_byte
+    return uart
+
+
+def test_busio_uart_read_and_readline_buffered_and_timeout(monkeypatch):
+    sleep_calls = []
+    real_sleep = busio.time.sleep
+
+    def fake_sleep(seconds):
+        sleep_calls.append(seconds)
+        real_sleep(seconds)
+
+    monkeypatch.setattr(busio.time, "sleep", fake_sleep)
+
+    uart = _make_mock_busio_uart(b"hello\nworld\n12345", timeout=0.02)
+
+    assert uart.read(0) is None
+    assert uart.readline() == b"hello"
+    assert uart.readline() == b"world"
+    assert uart.read(3) == b"123"
+    assert sleep_calls == []
+
+    assert uart.read() == b"45"
+    assert sleep_calls
+
+    sleep_calls.clear()
+    assert uart.read() is None
+    assert sleep_calls
+
+    sleep_calls.clear()
+    assert uart.readline() is None
+    assert sleep_calls
+
+
+def test_busio_uart_readline_respects_max_line_bytes(monkeypatch):
+    monkeypatch.setattr(busio, "_MAX_LINE_BYTES", 16)
+    sleep_calls = []
+    monkeypatch.setattr(busio.time, "sleep", sleep_calls.append)
+
+    uart = _make_mock_busio_uart(b"a" * 32, timeout=0.02)
+
+    assert uart.readline() == b"a" * 16
+    assert uart.readline() == b"a" * 16
+    assert sleep_calls == []
