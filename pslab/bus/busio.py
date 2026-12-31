@@ -45,6 +45,7 @@ __all__ = (
 )
 ReadableBuffer = Union[bytes, bytearray, memoryview]
 WriteableBuffer = Union[bytearray, memoryview]
+_MAX_LINE_BYTES = 1024 * 1024
 
 
 class I2C(_I2CPrimitive):
@@ -479,9 +480,16 @@ class UART(_UARTPrimitive):
         """Call :meth:`deinit` on context exit."""
         self.deinit()
 
-    def _read_with_timeout(self, nbytes: int = None, *, line=False):
+    def _read_with_timeout(
+        self, nbytes: int = None, *, line: bool = False, max_bytes: Optional[int] = None
+    ):
         if nbytes == 0:
             return None
+
+        if nbytes is not None:
+            max_bytes = nbytes
+        elif max_bytes is None and line:
+            max_bytes = _MAX_LINE_BYTES
 
         start_time = time.time()
         data = bytearray()
@@ -499,7 +507,7 @@ class UART(_UARTPrimitive):
                 data.append(char)
                 total_read += 1
 
-                if nbytes and total_read == nbytes:
+                if max_bytes is not None and total_read >= max_bytes:
                     break
             else:
                 time.sleep(0.01)
